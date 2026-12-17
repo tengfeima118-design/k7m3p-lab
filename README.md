@@ -17,14 +17,17 @@
 `Agent` 四个槽位各自可空：`SetLogin / SetCheckin / SetRelay / SetQuota`。
 `Agent.Zones()` 返回四分区接入情况；`Registry.FindByModel("trae:xxx")` 按模型前缀找 agent。
 
-当前已注册 4 个 agent，**四个分区全部未接入**：
+当前已注册 4 个 agent（接入进度）：
 
 | agent | 模型前缀 | 区域 | 登录 | 签到 | 反代 | 查询模型余额 |
 |---|---|---|---|---|---|---|
 | workbuddy | workbuddy: | cn, global | 未接入 | 未接入 | 未接入 | 未接入 |
-| trae | trae: | cn, global | 未接入 | 未接入 | 未接入 | 未接入 |
+| trae | trae: | cn, global | **已接入** | **已接入** | **已接入** | **已接入** |
 | minimax | minimax: | cn, global | 未接入 | 未接入 | 未接入 | 未接入 |
 | deveco | deveco: | cn | 未接入 | 未接入 | 未接入 | 未接入 |
+
+Trae 模块 = vendor 自 XCool-603/trae2api 的 `internal/traectl`（12 个文件，纯标准库）+ vscdb（3 文件），
+只改 import 路径与回调地址（回调统一走网关 17864 的 /login/callback）。
 
 ## 接口
 
@@ -32,6 +35,15 @@
 - `GET /panel/api/overview` → 四分区总览（zones / agents / filled / total）
 - `GET /panel/api/agents/{id}/zones` → 单 agent 四分区详情
 - `GET /panel/` → 面板：表格列出每个 agent × 四个分区（已接入/未接入）
+
+四分区统一接口（core/routes.go）：
+- `POST /api/{agent}/login/start` body `{"region":"cn"}` → `{session_id, auth_url}`
+- `GET  /api/{agent}/login/poll?session_id=` → `{done, error, uid, label}`
+- `POST /api/{agent}/checkin` → `{status, message}`
+- `GET  /api/{agent}/quota` → `{available, used, unit}`
+- `GET  /api/{agent}/models` → `{models:[...]}`
+- `POST /api/{agent}/relay` body `{model, messages}` → `{content, usage}`
+- `GET  /login/callback` / `GET /callback` → 各模块自行认领登录回调
 
 ## 目录
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"k7m3p/internal/agents/trae"
 	"k7m3p/internal/core"
 	"k7m3p/internal/netfix"
 )
@@ -35,9 +36,14 @@ func main() {
 	wb.Regions = []string{"cn", "global"}
 	reg.Register(wb)
 
-	trae := core.NewAgent("trae", "Trae", "trae:")
-	trae.Regions = []string{"cn", "global"}
-	reg.Register(trae)
+	traeAg := core.NewAgent("trae", "Trae", "trae:")
+	traeAg.Regions = []string{"cn", "global"}
+	traeMod := trae.New(filepath.Join("data", "agents", "trae", "accounts"))
+	traeAg.SetLogin(traeMod)
+	traeAg.SetCheckin(traeMod)
+	traeAg.SetRelay(traeMod)
+	traeAg.SetQuota(traeMod)
+	reg.Register(traeAg)
 
 	mm := core.NewAgent("minimax", "MiniMax", "minimax:")
 	mm.Regions = []string{"cn", "global"}
@@ -52,6 +58,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	core.RegisterGatewayRoutes(mux, reg, time.Now())
+	core.RegisterAgentRoutes(mux, reg)
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

@@ -1,0 +1,411 @@
+// Package trae: Trae 的四功能分区模块（登录 / 签到 / 反代 / 查询模型余额）。
+//
+// 实现直接取自已验证的 XCool-603/trae2api 的 internal/traectl（整包 vendor 到
+// internal/agents/trae/traectl，只改 import 路径 + 回调地址由调用方给定）。
+//
+// 产品域：
+//
+//	trae-cn    CN   登录页 www.trae.cn       ExchangeToken api.trae.cn        chat trae-api-cn.mchost.guru
+//	trae-intl  INTL 登录页 www.trae.ai       ExchangeToken ug-normal.trae.ai  chat core-normal.trae.ai
+//
+// 登录：PKCE + EC P-256 设备密钥（服务端绑定，必须随凭据保存）→ 授权页 →
+// 回调带 authCodeInfo（JSON 字符串，含 AuthCode）→ POST /trae/api/v3/oauth/ExchangeToken
+// → CredentialSnapshot（含私钥）落盘到 data/agents/trae/accounts/<product>-<uid>.json。
+package trae
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"k7m3p/internal/agents/trae/traectl"
+	"k7m3p/internal/core"
+)
+
+const (
+	// 回调地址：走网关统一端口 17864 的 /login/callback（由 core 分发）。
+	CallbackURL = "http://127.0.0.1:17864/login/callback"
+
+	chatBaseCN   = "https://trae-api-cn.mchost.guru"
+	chatBaseIntl = "https://core-normal.trae.ai"
+)
+
+// intl 默认端点（取自 trae2api config.Default()，判据见其注释：
+// 真 API 返回 JSON 错误信封、非 API 返回 nginx 404 HTML）。
+func init() {
+	_ = traectl.ConfigureIntl(traectl.IntlConfig{
+		Enabled:      true,
+		UGHost:       "https://ug-normal.trae.ai",
+		ChatHost:     chatBaseIntl,
+		TraeClientID: "ono9krqynydwx5",
+		SoloClientID: "en1oxy7wnw8j9n",
+	})
+}
+
+type Module struct {
+	dir string // data/agents/trae/accounts
+
+	mu       sync.Mutex
+	sessions map[string]*loginSession
+}
+
+type loginSession struct {
+	sess    *traectl.LoginSession
+	product string
+	started time.Time
+	done    bool
+	err     string
+	uid     string
+	label   string
+}
+
+func New(accountsDir string) *Module {
+	return &Module{dir: accountsDir, sessions: map[string]*loginSession{}}
+}
+
+func (m *Module) ID() string   { return "trae" }
+func (m *Module) Name() string { return "Trae" }
+
+func productFor(region string) traectl.Product {
+	if region == "global" {
+		if p, ok := traectl.ProductByKey("trae-intl"); ok {
+			return p
+		}
+	}
+	return traectl.ProductByKeyOrZero("trae-cn")
+}
+
+func regionOf(p traectl.Product) string {
+	if p.Edition == traectl.EditionIntl {
+		return "global"
+	}
+	return "cn"
+}
+
+func chatBaseOf(p traectl.Product) string {
+	if p.Edition == traectl.EditionIntl {
+		return chatBaseIntl
+	}
+	return chatBaseCN
+}
+
+// ===== 账号（快照文件目录） =====
+
+func (m *Module) snapshotPaths() []string {
+	ents, err := os.ReadDir(m.dir)
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(ents))
+	for _, e := range ents {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".json") {
+			continue
+		}
+		out = append(out, filepath.Join(m.dir, e.Name()))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// accounts 返回全部可用快照（按产品+区域过滤；region 为空则全部）。
+type accountRef struct {
+	path    string
+	product traectl.Product
+	store   *traectl.Store
+	uid     string
+	label   string
+}
+
+func (m *Module) accounts(region string) []*accountRef {
+	var out []*accountRef
+	for _, path := range m.snapshotPaths() {
+		// 快照里自带 product 字段：按文件名识别产品（OpenStore 需要 Product 的 ClientID/PlatformCode）。
+		prod := productOfPath(path)
+		st2, err := traectl.OpenStore(prod, path)
+		if err != nil {
+			continue
+		}
+		if region != "" && regionOf(prod) != region {
+			continue
+		}
+		cred2, _, _ := st2.Snapshot()
+		out = append(out, &accountRef{path: path, product: prod, store: st2, uid: cred2.UserID, label: prod.Label})
+	}
+	return out
+}
+
+func productOfPath(path string) traectl.Product {
+	base := filepath.Base(path)
+	switch {
+	case strings.HasPrefix(base, "trae-intl-"), strings.HasPrefix(base, "solo-intl-"):
+		if strings.HasPrefix(base, "solo-intl-") {
+			return traectl.ProductByKeyOrZero("solo-intl")
+		}
+		return traectl.ProductByKeyOrZero("trae-intl")
+	case strings.HasPrefix(base, "solo-cn-"):
+		return traectl.ProductByKeyOrZero("solo-cn")
+	default:
+		return traectl.ProductByKeyOrZero("trae-cn")
+	}
+}
+
+func (m *Module) pick(region string) *accountRef {
+	accs := m.accounts(region)
+	if len(accs) == 0 {
+		return nil
+	}
+	return accs[0]
+}
+
+// ===== 登录 =====
+
+func (m *Module) StartLogin(ctx context.Context, region string) (core.LoginSession, error) {
+	if region == "" {
+		region = "cn"
+	}
+	prod := productFor(region)
+	opt := traectl.LoginOptions{
+		LoginHost:   "https://www.trae.cn",
+		APIHost:     "https://api.trae.cn",
+		OpenBrowser: false,
+	}
+	if prod.Edition == traectl.EditionIntl {
+		opt.LoginHost = "https://www.trae.ai"
+		opt.APIHost = "https://ug-normal.trae.ai"
+	}
+	sess, err := traectl.StartLoginWithCallback(prod, opt, CallbackURL)
+	if err != nil {
+		return core.LoginSession{}, err
+	}
+	m.mu.Lock()
+	m.sessions[sess.ID] = &loginSession{sess: sess, product: prod.Key, started: time.Now()}
+	m.mu.Unlock()
+	return core.LoginSession{
+		SessionID: sess.ID,
+		AuthURL:   sess.URL,
+		Message:   "在浏览器打开授权页登录 Trae；完成后会自动回调网关并保存凭据",
+	}, nil
+}
+
+func (m *Module) PollLogin(ctx context.Context, sessionID string) (core.LoginResult, error) {
+	m.mu.Lock()
+	ls := m.sessions[sessionID]
+	m.mu.Unlock()
+	if ls == nil {
+		return core.LoginResult{}, fmt.Errorf("unknown trae login session")
+	}
+	st := ls.sess.Status()
+	switch st["state"] {
+	case "success":
+		// 成功后把快照落盘到账号目录（一次性）
+		m.mu.Lock()
+		done := ls.done
+		uid, _ := st["user_id"].(string)
+		m.mu.Unlock()
+		if !done {
+			snap := ls.sess.Snapshot()
+			if snap != nil {
+				if err := m.saveSnapshot(snap); err != nil {
+					return core.LoginResult{Done: true, Error: "保存凭据失败: " + err.Error()}, nil
+				}
+				m.mu.Lock()
+				ls.done = true
+				ls.uid = snap.UserID
+				ls.label = snap.Product + " / " + snap.UserID
+				m.mu.Unlock()
+				uid = snap.UserID
+			}
+		}
+		return core.LoginResult{Done: true, UID: uid, Label: ls.label, Message: "Trae 登录成功"}, nil
+	case "error":
+		err, _ := st["error"].(string)
+		return core.LoginResult{Done: true, Error: err}, nil
+	default:
+		return core.LoginResult{Done: false, Message: "等待浏览器授权"}, nil
+	}
+}
+
+func (m *Module) saveSnapshot(snap *traectl.CredentialSnapshot) error {
+	if err := os.MkdirAll(m.dir, 0o700); err != nil {
+		return err
+	}
+	safe := func(s string) string {
+		var b strings.Builder
+		for _, r := range s {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+				b.WriteRune(r)
+			} else {
+				b.WriteByte('_')
+			}
+		}
+		if b.Len() == 0 {
+			return "unknown"
+		}
+		return b.String()
+	}
+	name := fmt.Sprintf("%s-%s.json", safe(snap.Product), safe(snap.UserID))
+	path := filepath.Join(m.dir, name)
+	b, err := json.MarshalIndent(snap, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// HandleCallback 实现 core.CallbackHandler：把回调 query 交给会话换票。
+func (m *Module) HandleCallback(q url.Values) (bool, string) {
+	// 回调必须带授权码类参数；否则视为探测/误入，不认领。
+	if q.Get("authCodeInfo") == "" && q.Get("code") == "" && q.Get("authCode") == "" && q.Get("error_code") == "" {
+		return false, ""
+	}
+	m.mu.Lock()
+	var target *loginSession
+	// 优先按 login_trace_id / state 匹配（授权 URL 里带的就是它）
+	trace := q.Get("login_trace_id")
+	if trace == "" {
+		trace = q.Get("state")
+	}
+	if trace != "" {
+		for id, ls := range m.sessions {
+			if id == trace || ls.sess.LoginTraceID() == trace {
+				target = ls
+				break
+			}
+		}
+	}
+	if target == nil {
+		// 兜底：取最近创建且未完成的会话
+		var newest time.Time
+		for _, ls := range m.sessions {
+			if ls.started.After(newest) {
+				target = ls
+				newest = ls.started
+			}
+		}
+	}
+	m.mu.Unlock()
+	if target == nil {
+		return false, ""
+	}
+	if _, err := target.sess.ProcessCallback(q.Encode()); err != nil {
+		return true, "登录失败：" + err.Error()
+	}
+	return true, "授权成功，凭据已保存"
+}
+
+// ===== 签到 =====
+
+func (m *Module) Checkin(ctx context.Context) (core.CheckinResult, error) {
+	acc := m.pick("")
+	if acc == nil {
+		return core.CheckinResult{Status: core.CheckinFailed, Message: "trae 没有账号（请先登录）", At: time.Now()}, nil
+	}
+	claimed, st, err := acc.store.CheckinAndReport(ctx)
+	if err != nil {
+		return core.CheckinResult{}, err
+	}
+	switch {
+	case st == nil:
+		return core.CheckinResult{Status: core.CheckinFailed, Message: "无签到状态", At: time.Now()}, nil
+	case !st.Enable:
+		return core.CheckinResult{Status: core.CheckinNoTask, Message: "该账号/区域未开放签到（国际版无签到）", At: time.Now()}, nil
+	case claimed:
+		return core.CheckinResult{Status: core.CheckinOK, Message: fmt.Sprintf("签到成功 +%d 积分", st.Credits), At: time.Now()}, nil
+	default:
+		return core.CheckinResult{Status: core.CheckinAlready, Message: "今日已签到", At: time.Now()}, nil
+	}
+}
+
+// ===== 查询模型余额 =====
+
+func (m *Module) Balance(ctx context.Context) (core.Balance, error) {
+	acc := m.pick("")
+	if acc == nil {
+		return core.Balance{}, errors.New("trae 没有账号（请先登录）")
+	}
+	u, err := acc.store.EntUsage(ctx)
+	if err != nil {
+		return core.Balance{}, err
+	}
+	return core.Balance{
+		Available: u.UsageSummary.Remaining(),
+		Used:      u.UsageSummary.ConsumedAmount,
+		Unit:      "credit",
+		Note:      fmt.Sprintf("总额度 %.0f", u.UsageSummary.TotalAmount),
+		FetchedAt: time.Now(),
+	}, nil
+}
+
+// ===== 反代 =====
+
+func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
+	acc := m.pick("")
+	prod := traectl.ProductByKeyOrZero("trae-cn")
+	if acc != nil {
+		prod = acc.product
+	}
+	cat := traectl.DefaultCatalog(prod)
+	out := make([]core.ModelInfo, 0, len(cat.Models))
+	for _, mm := range cat.Models {
+		out = append(out, core.ModelInfo{
+			ID:            mm.ID,
+			Name:          firstNonEmpty(mm.Display, mm.ID),
+			ContextWindow: int64(mm.ContextWindow),
+			Description:   fmt.Sprintf("倍率 %.2f", mm.ConsumptionRate),
+		})
+	}
+	return out, nil
+}
+
+func (m *Module) Chat(ctx context.Context, req core.ChatRequest) (core.ChatResponse, error) {
+	acc := m.pick("")
+	if acc == nil {
+		return core.ChatResponse{}, errors.New("trae 没有账号（请先登录）")
+	}
+	msgs := make([]traectl.ChatMessage, 0, len(req.Messages))
+	for _, mm := range req.Messages {
+		msgs = append(msgs, traectl.ChatMessage{Role: mm.Role, Parts: []traectl.ChatPart{{Type: "text", Text: mm.Content}}})
+	}
+	cl := &traectl.Client{
+		Store: acc.store,
+		Base:  chatBaseOf(acc.product),
+	}
+	agg, err := cl.Aggregate(ctx, traectl.ChatRequest{Model: req.Model, Messages: msgs})
+	if err != nil {
+		return core.ChatResponse{}, err
+	}
+	resp := core.ChatResponse{ID: newID(), Model: req.Model, Content: agg.Content}
+	if agg.Usage != nil {
+		resp.Usage = core.Usage{PromptTokens: agg.Usage.PromptTokens, CompletionTokens: agg.Usage.CompletionTokens}
+	}
+	return resp, nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func newID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return "trae-" + hex.EncodeToString(b)
+}

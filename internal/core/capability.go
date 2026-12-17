@@ -1,5 +1,5 @@
-// Package core: 空网关核心 —— 四个功能分区（登录 / 签到 / 反代 / 查询模型余额）的
-// 接口定义与数据类型。每个 agent 的这四个功能都是可插拔模块，由各自反代项目拆出来装进来。
+// Package core: 空网关核心 —— 四个功能分区（登录 / 签到 / 反代 / 查询模型余额）
+// 的接口与数据类型。每个 agent 的四个功能都是可插拔模块，由各自反代项目拆出来装进来。
 package core
 
 import (
@@ -7,16 +7,26 @@ import (
 	"time"
 )
 
-// ===== 四个功能分区的数据类型 =====
+// ===== 账号（模块自己持久化，核心只提供通用结构） =====
 
-// LoginSession 一次登录会话。
+type Account struct {
+	UID      string            `json:"uid"`
+	Label    string            `json:"label,omitempty"`
+	Region   string            `json:"region,omitempty"` // cn / global
+	Enabled  bool              `json:"enabled"`
+	Creds    map[string]string `json:"creds,omitempty"`
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+// ===== 四分区数据类型 =====
+
 type LoginSession struct {
-	SessionID string `json:"session_id"`
-	Agent     string `json:"agent"`
-	AuthURL   string `json:"auth_url"`
-	AuthURL2  string `json:"auth_url2,omitempty"`
-	UserCode  string `json:"user_code,omitempty"`
-	Message   string `json:"message,omitempty"`
+	SessionID      string `json:"session_id"`
+	AuthURL        string `json:"auth_url"`
+	AuthURL2       string `json:"auth_url2,omitempty"`
+	UserCode       string `json:"user_code,omitempty"`
+	NeedLoginFirst bool   `json:"need_login_first,omitempty"`
+	Message        string `json:"message,omitempty"`
 }
 
 // LoginResult 登录轮询结果。
@@ -44,11 +54,13 @@ const (
 
 // ModelInfo 模型目录条目。
 type ModelInfo struct {
-	ID            string `json:"id"`
-	Name          string `json:"name,omitempty"`
-	ContextWindow int64  `json:"context_window,omitempty"`
-	MaxOutput     int64  `json:"max_output,omitempty"`
-	Description   string `json:"description,omitempty"`
+	ID            string  `json:"id"`
+	Name          string  `json:"name,omitempty"`
+	ContextWindow int64   `json:"context_window,omitempty"`
+	MaxOutput     int64   `json:"max_output,omitempty"`
+	Description   string  `json:"description,omitempty"`
+	InputPrice    float64 `json:"input_price,omitempty"`
+	OutputPrice   float64 `json:"output_price,omitempty"`
 }
 
 // Balance 余额快照。
@@ -90,24 +102,20 @@ type ChatResponse struct {
 
 // ===== 四个功能接口（每个功能一个接口，可独立替换） =====
 
-// Loginner 登录能力：发起授权 + 轮询结果。
 type Loginner interface {
 	StartLogin(ctx context.Context, region string) (LoginSession, error)
 	PollLogin(ctx context.Context, sessionID string) (LoginResult, error)
 }
 
-// Checkiner 签到能力：幂等，已签返回 already。
 type Checkiner interface {
 	Checkin(ctx context.Context) (CheckinResult, error)
 }
 
-// Relayer 反代能力：模型目录 + 对话转发。
 type Relayer interface {
 	Models(ctx context.Context) ([]ModelInfo, error)
 	Chat(ctx context.Context, req ChatRequest) (ChatResponse, error)
 }
 
-// Quotaer 查询模型余额能力：余额快照（模型目录由 Relayer.Models 提供）。
 type Quotaer interface {
 	Balance(ctx context.Context) (Balance, error)
 }
