@@ -23,8 +23,13 @@
 |---|---|---|---|---|---|---|
 | workbuddy | workbuddy: | cn, global | 未接入 | 未接入 | 未接入 | 未接入 |
 | trae | trae: | cn, global | **已接入** | **已接入** | **已接入** | **已接入** |
-| minimax | minimax: | cn, global | 未接入 | 未接入 | 未接入 | 未接入 |
-| deveco | deveco: | cn | 未接入 | 未接入 | 未接入 | 未接入 |
+| minimax | minimax: | cn, global | **已接入** | **已接入** | **已接入** | **已接入** |
+| deveco | deveco: | cn | **已接入** | **已接入**（no_task，无签到） | **已接入** | **已接入** |
+
+已接入 3 家（12/16 分区）：
+- **trae** = vendor XCool-603/trae2api 的 `internal/traectl` + `vscdb`（纯标准库）；
+- **minimax** = vendor workbuddy2api-panel 的 `internal/minimax`（+ appdir）；
+- **deveco** = 无现成项目，按 2026-12 实测协议手写。
 
 Trae 模块 = vendor 自 XCool-603/trae2api 的 `internal/traectl`（12 个文件，纯标准库）+ vscdb（3 文件），
 只改 import 路径与回调地址（回调统一走网关 17864 的 /login/callback）。

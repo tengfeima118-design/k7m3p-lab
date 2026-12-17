@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"k7m3p/internal/agents/deveco"
+	"k7m3p/internal/agents/minimax"
 	"k7m3p/internal/agents/trae"
 	"k7m3p/internal/core"
 	"k7m3p/internal/netfix"
@@ -47,10 +49,20 @@ func main() {
 
 	mm := core.NewAgent("minimax", "MiniMax", "minimax:")
 	mm.Regions = []string{"cn", "global"}
+	mmMod := minimax.NewModule(filepath.Join("data", "agents", "minimax", "accounts.json"))
+	mm.SetLogin(mmMod)
+	mm.SetCheckin(mmMod)
+	mm.SetRelay(mmMod)
+	mm.SetQuota(mmMod)
 	reg.Register(mm)
 
 	dv := core.NewAgent("deveco", "DevEco Code", "deveco:")
 	dv.Regions = []string{"cn"}
+	dvMod := deveco.New(filepath.Join("data", "agents", "deveco", "accounts.json"))
+	dv.SetLogin(dvMod)
+	dv.SetCheckin(dvMod)
+	dv.SetRelay(dvMod)
+	dv.SetQuota(dvMod)
 	reg.Register(dv)
 
 	// 模块挂载点：以后每个 agent 的四个功能各 Register 实现：

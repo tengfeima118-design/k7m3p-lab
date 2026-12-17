@@ -1,0 +1,688 @@
+// Package deveco: 华为 DevEco Code（CodeGenie）的四功能分区模块。
+//
+// 没有现成反代项目可拆（唯一手写的模块）；协议事实来自 2026-12 实测：
+//   - 登录：https://cn.devecostudio.huawei.com/console/DevEcoIDE/apply?port=<port>&appid=1008&code=<state>
+//     回调 http://localhost:<port>/callback?tempToken=&siteId=1&code= （siteId 必须为 1，仅中国大陆实名账号）
+//     port 官方只校验 /^[0-9]*$/。网关统一回调：port=17864 → http://localhost:17864/callback。
+//   - 换 JWT：GET /authrouter/auth/api/temptoken/check?tempToken=&site=CN&version=1.0.0&appid=1008 → 纯 JWT
+//   - 换 accessToken：GET /authrouter/auth/api/jwToken/check，头 jwtToken + refresh:false|true
+//     → {status, userInfo:{accessToken, refreshToken, realName}}，30 分钟有效
+//   - 额度：POST /sse/codeGenie/queryUsageQuota {} → data.userHourly.{enabled,usage,nextResetTime}
+//     回退 POST /codeGenie/credit/query → availableCredit/totalUsedCredit/totalGrantedCredit
+//   - 模型：GET /codeGenie/modelConfig?localVersion=0&pluginVersion=CLI.<ver>
+//   - 推理：POST /sse/codeGenie/maas/v2/chat/completions（上游强制 stream:true）
+//     头：Authorization Bearer、Chat-Id 32hex、Session-Id ≤32、x-deveco-client、x-deveco-agent、UA、lang cn
+//     每轮结束/异常必 POST /sse/codeGenie/exitSessionQueue?modelId=<model>（释放并发槽）
+//   - 无签到（额度每日 00:00 自动重置）→ Checkiner 返回 no_task。
+package deveco
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"k7m3p/internal/core"
+	"k7m3p/internal/netfix"
+)
+
+const (
+	studioBase    = "https://cn.devecostudio.huawei.com"
+	appID         = "1008"
+	clientVersion = "0.2.6"
+	modelPrefix   = "deveco:"
+	authUA        = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	maasBase      = studioBase + "/sse/codeGenie/maas/v2"
+
+	// CallbackPort 统一回调端口（网关 17864），回调路径 /callback。
+	CallbackPort = 17864
+)
+
+type Module struct {
+	dir   string // data/agents/deveco/accounts.json
+	http  *http.Client
+	mu    sync.Mutex
+	login *loginSession
+}
+
+func New(accountsFile string) *Module {
+	return &Module{dir: accountsFile, http: netfix.NewHTTPClient()}
+}
+
+func (m *Module) ID() string   { return "deveco" }
+func (m *Module) Name() string { return "DevEco Code" }
+
+// ===== 账号表 =====
+
+type account struct {
+	ID           string `json:"id"`
+	Label        string `json:"label"`
+	JWTToken     string `json:"jwt_token,omitempty"`
+	AccessToken  string `json:"access_token,omitempty"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	AccessExpMs  int64  `json:"access_exp_ms,omitempty"`
+	RealName     string `json:"real_name,omitempty"`
+	SavedAt      string `json:"saved_at,omitempty"`
+}
+
+type poolFile struct {
+	Accounts []*account `json:"accounts"`
+}
+
+func (m *Module) load() (*poolFile, error) {
+	raw, err := os.ReadFile(m.dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return &poolFile{}, nil
+		}
+		return nil, err
+	}
+	var f poolFile
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return nil, fmt.Errorf("deveco 账号文件损坏: %w", err)
+	}
+	return &f, nil
+}
+
+func (m *Module) save(f *poolFile) error {
+	if d := filepath.Dir(m.dir); d != "" && d != "." {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return err
+		}
+	}
+	buf, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := m.dir + ".tmp"
+	if err := os.WriteFile(tmp, buf, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, m.dir)
+}
+
+func (m *Module) pick() *account {
+	f, err := m.load()
+	if err != nil {
+		return nil
+	}
+	for _, a := range f.Accounts {
+		if a != nil && a.JWTToken != "" {
+			return a
+		}
+	}
+	return nil
+}
+
+// ===== 登录 =====
+
+type loginSession struct {
+	state   string
+	created time.Time
+	done    bool
+	err     string
+	acc     *account
+	added   bool
+}
+
+func (m *Module) StartLogin(ctx context.Context, region string) (core.LoginSession, error) {
+	state := hexN(16)
+	m.mu.Lock()
+	m.login = &loginSession{state: state, created: time.Now()}
+	m.mu.Unlock()
+	q := url.Values{}
+	q.Set("port", strconv.Itoa(CallbackPort))
+	q.Set("appid", appID)
+	q.Set("code", state)
+	authURL := studioBase + "/console/DevEcoIDE/apply?" + q.Encode()
+	return core.LoginSession{
+		SessionID: state,
+		AuthURL:   authURL,
+		Message:   "用中国大陆已实名的华为账号登录；完成后浏览器会提示，回调网关自动保存",
+	}, nil
+}
+
+func (m *Module) PollLogin(ctx context.Context, sessionID string) (core.LoginResult, error) {
+	m.mu.Lock()
+	ls := m.login
+	m.mu.Unlock()
+	if ls == nil || ls.state != sessionID {
+		return core.LoginResult{Error: "登录会话不存在或已过期（请重新发起登录）"}, nil
+	}
+	if !ls.done {
+		if time.Since(ls.created) > 15*time.Minute {
+			m.mu.Lock()
+			m.login = nil
+			m.mu.Unlock()
+			return core.LoginResult{Error: "登录会话已超时（15 分钟），请重新发起"}, nil
+		}
+		return core.LoginResult{Done: false, Message: "等待华为账号授权"}, nil
+	}
+	if ls.err != "" {
+		return core.LoginResult{Done: true, Error: ls.err}, nil
+	}
+	return core.LoginResult{Done: true, UID: ls.acc.ID, Label: ls.acc.Label, Message: "DevEco 登录成功"}, nil
+}
+
+// HandleCallback 实现 core.CallbackHandler：接住官方回调的 tempToken。
+func (m *Module) HandleCallback(q url.Values) (bool, string) {
+	tempToken := q.Get("tempToken")
+	if tempToken == "" {
+		return false, ""
+	}
+	siteID := q.Get("siteId")
+	if siteID != "1" {
+		m.finish(nil, false, fmt.Sprintf("仅支持中国大陆华为账号（siteId=%q）", siteID))
+		return true, "登录失败：仅支持中国大陆华为账号（需已实名）"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	jwtToken, access, refresh, expAt, realName, err := m.ExchangeTempToken(ctx, tempToken)
+	if err != nil {
+		m.finish(nil, false, err.Error())
+		return true, "登录失败：" + err.Error()
+	}
+	acc, added, err := m.addAccount(jwtToken, access, refresh, expAt, realName)
+	if err != nil {
+		m.finish(nil, false, err.Error())
+		return true, "登录失败：" + err.Error()
+	}
+	m.finish(acc, added, "")
+	return true, "登录成功：" + acc.Label + " 已加入号池"
+}
+
+func (m *Module) finish(acc *account, added bool, errMsg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.login == nil {
+		return
+	}
+	m.login.done = true
+	m.login.acc = acc
+	m.login.added = added
+	m.login.err = errMsg
+}
+
+func (m *Module) addAccount(jwtToken, access, refresh string, expAt time.Time, realName string) (*account, bool, error) {
+	id := "dv" + fingerprint(jwtToken)
+	label := strings.TrimSpace(realName)
+	if label == "" {
+		label = "DevEco 账号"
+	}
+	f, err := m.load()
+	if err != nil {
+		return nil, false, err
+	}
+	for i, a := range f.Accounts {
+		if a != nil && a.ID == id {
+			a.JWTToken, a.AccessToken, a.RefreshToken = jwtToken, access, refresh
+			a.AccessExpMs = expAt.UnixMilli()
+			a.RealName, a.Label = realName, label
+			a.SavedAt = time.Now().Format(time.RFC3339)
+			f.Accounts[i] = a
+			return a, false, m.save(f)
+		}
+	}
+	acc := &account{ID: id, Label: label, JWTToken: jwtToken, AccessToken: access, RefreshToken: refresh,
+		AccessExpMs: expAt.UnixMilli(), RealName: realName, SavedAt: time.Now().Format(time.RFC3339)}
+	f.Accounts = append(f.Accounts, acc)
+	return acc, true, m.save(f)
+}
+
+// ===== 换票 =====
+
+func (m *Module) ExchangeTempToken(ctx context.Context, tempToken string) (jwtToken, access, refresh string, expAt time.Time, realName string, err error) {
+	if i := strings.Index(tempToken, "&"); i >= 0 {
+		tempToken = tempToken[:i]
+	}
+	q := url.Values{}
+	q.Set("tempToken", tempToken)
+	q.Set("site", "CN")
+	q.Set("version", "1.0.0")
+	q.Set("appid", appID)
+	st, raw, err := m.authGet(ctx, studioBase+"/authrouter/auth/api/temptoken/check?"+q.Encode(), nil)
+	if err != nil {
+		return "", "", "", time.Time{}, "", fmt.Errorf("deveco: 交换 JWT 请求失败: %w", err)
+	}
+	if st != http.StatusOK {
+		return "", "", "", time.Time{}, "", fmt.Errorf("deveco: 交换 JWT 失败 HTTP %d: %s", st, truncate(string(raw), 160))
+	}
+	jwtToken = strings.TrimSpace(string(raw))
+	if len(strings.Split(jwtToken, ".")) != 3 {
+		return "", "", "", time.Time{}, "", fmt.Errorf("deveco: 未返回合法 JWT（前 80 字节: %s）", truncate(jwtToken, 80))
+	}
+	access, refresh, expAt, realName, err = m.refreshWith(ctx, jwtToken, false)
+	if err != nil {
+		return jwtToken, "", "", time.Time{}, "", err
+	}
+	return jwtToken, access, refresh, expAt, realName, nil
+}
+
+func (m *Module) refreshWith(ctx context.Context, jwtToken string, refresh bool) (access, refreshTok string, expAt time.Time, realName string, err error) {
+	h := http.Header{}
+	h.Set("jwtToken", jwtToken)
+	if refresh {
+		h.Set("refresh", "true")
+	} else {
+		h.Set("refresh", "false")
+	}
+	st, raw, err := m.authGet(ctx, studioBase+"/authrouter/auth/api/jwToken/check", h)
+	if err != nil {
+		return "", "", time.Time{}, "", fmt.Errorf("deveco: 校验 JWT 请求失败: %w", err)
+	}
+	if st == http.StatusUnauthorized || st == http.StatusForbidden {
+		return "", "", time.Time{}, "", fmt.Errorf("deveco: 华为登录已失效（HTTP %d），请重新登录", st)
+	}
+	if st != http.StatusOK {
+		return "", "", time.Time{}, "", fmt.Errorf("deveco: 校验 JWT 失败 HTTP %d: %s", st, truncate(string(raw), 160))
+	}
+	var out struct {
+		Status   bool `json:"status"`
+		UserInfo struct {
+			AccessToken  string `json:"accessToken"`
+			RefreshToken string `json:"refreshToken"`
+			RealName     any    `json:"realName"`
+		} `json:"userInfo"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", "", time.Time{}, "", fmt.Errorf("deveco: 解析 JWT 校验响应失败: %w", err)
+	}
+	if out.UserInfo.AccessToken == "" {
+		return "", "", time.Time{}, "", fmt.Errorf("deveco: JWT 校验未返回 accessToken（status=%v）", out.Status)
+	}
+	return out.UserInfo.AccessToken, out.UserInfo.RefreshToken, time.Now().Add(28 * time.Minute), fmt.Sprintf("%v", out.UserInfo.RealName), nil
+}
+
+func (m *Module) ensureToken(ctx context.Context, acc *account) (string, error) {
+	if acc.AccessToken != "" && acc.AccessExpMs > 0 && time.Now().UnixMilli() < acc.AccessExpMs {
+		return acc.AccessToken, nil
+	}
+	if acc.JWTToken == "" {
+		return "", errors.New("deveco: 未登录（缺 jwt_token），请先在面板完成浏览器登录")
+	}
+	access, refresh, expAt, realName, err := m.refreshWith(ctx, acc.JWTToken, true)
+	if err != nil {
+		return "", err
+	}
+	acc.AccessToken = access
+	if refresh != "" {
+		acc.RefreshToken = refresh
+	}
+	acc.AccessExpMs = expAt.UnixMilli()
+	if realName != "" {
+		acc.RealName = realName
+	}
+	_ = m.updateAccount(acc)
+	return access, nil
+}
+
+func (m *Module) updateAccount(a *account) error {
+	f, err := m.load()
+	if err != nil {
+		return err
+	}
+	for i, x := range f.Accounts {
+		if x != nil && x.ID == a.ID {
+			f.Accounts[i] = a
+			return m.save(f)
+		}
+	}
+	return nil
+}
+
+func (m *Module) authGet(ctx context.Context, u string, h http.Header) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("User-Agent", authUA)
+	req.Header.Set("accept-language", "zh-CN")
+	for k, vs := range h {
+		for _, v := range vs {
+			req.Header.Set(k, v)
+		}
+	}
+	resp, err := m.http.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, raw, nil
+}
+
+func (m *Module) apiHeaders(tok string) http.Header {
+	h := http.Header{}
+	h.Set("Authorization", "Bearer "+tok)
+	h.Set("Content-Type", "application/json")
+	h.Set("lang", "cn")
+	h.Set("User-Agent", "deveco/"+clientVersion)
+	h.Set("x-deveco-client", "deveco-code@"+clientVersion)
+	h.Set("x-deveco-agent", "build")
+	h.Set("Chat-Id", hexN(16))
+	sess := hexN(16)
+	if len(sess) > 32 {
+		sess = sess[:32]
+	}
+	h.Set("Session-Id", sess)
+	return h
+}
+
+func (m *Module) doJSON(ctx context.Context, method, u string, h http.Header, body []byte) (int, []byte, error) {
+	var rdr io.Reader
+	if body != nil {
+		rdr = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, rdr)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header = h
+	resp, err := m.http.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	return resp.StatusCode, raw, nil
+}
+
+// ===== 签到（无） =====
+
+func (m *Module) Checkin(ctx context.Context) (core.CheckinResult, error) {
+	return core.CheckinResult{Status: core.CheckinNoTask, Message: "DevEco 无签到（额度每日 00:00 自动重置）", At: time.Now()}, nil
+}
+
+// ===== 查询模型余额 =====
+
+func (m *Module) Balance(ctx context.Context) (core.Balance, error) {
+	acc := m.pick()
+	if acc == nil {
+		return core.Balance{}, errors.New("deveco 没有账号（请先登录）")
+	}
+	tok, err := m.ensureToken(ctx, acc)
+	if err != nil {
+		return core.Balance{}, err
+	}
+	h := m.apiHeaders(tok)
+	st, raw, err := m.doJSON(ctx, http.MethodPost, studioBase+"/sse/codeGenie/queryUsageQuota", h, []byte("{}"))
+	if err == nil && st == http.StatusOK {
+		if b, ok := parseQuota(raw); ok {
+			b.FetchedAt = time.Now()
+			return b, nil
+		}
+	}
+	st, raw, err = m.doJSON(ctx, http.MethodPost, studioBase+"/codeGenie/credit/query", h, []byte("{}"))
+	if err != nil {
+		return core.Balance{}, fmt.Errorf("deveco: 额度查询失败: %w", err)
+	}
+	if st != http.StatusOK {
+		return core.Balance{}, fmt.Errorf("deveco: 额度查询 HTTP %d: %s", st, truncate(string(raw), 160))
+	}
+	var cc struct {
+		Code int `json:"code"`
+		Data struct {
+			AvailableCredit    json.Number `json:"availableCredit"`
+			TotalUsedCredit    json.Number `json:"totalUsedCredit"`
+			TotalGrantedCredit json.Number `json:"totalGrantedCredit"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &cc); err != nil {
+		return core.Balance{}, fmt.Errorf("deveco: 解析积分响应失败: %w", err)
+	}
+	avail, _ := cc.Data.AvailableCredit.Float64()
+	used, _ := cc.Data.TotalUsedCredit.Float64()
+	return core.Balance{Available: avail, Used: used, Unit: "积分", FetchedAt: time.Now()}, nil
+}
+
+func parseQuota(raw []byte) (core.Balance, bool) {
+	var out struct {
+		Data struct {
+			UserHourly struct {
+				Enabled bool                      `json:"enabled"`
+				Usage   map[string]map[string]any `json:"usage"`
+				Next    string                    `json:"nextResetTime"`
+			} `json:"userHourly"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return core.Balance{}, false
+	}
+	w := out.Data.UserHourly
+	if !w.Enabled {
+		return core.Balance{}, false
+	}
+	var total, used float64
+	for _, mm := range w.Usage {
+		if t, ok := num(mm["total"]); ok && t > total {
+			total = t
+		}
+		if u, ok := num(mm["used"]); ok && u > used {
+			used = u
+		}
+	}
+	if total <= 0 {
+		return core.Balance{}, false
+	}
+	b := core.Balance{Available: total - used, Used: used, Unit: "token", Note: "每小时窗口，重置: " + w.Next}
+	if t, ok := parseResetTime(w.Next); ok {
+		b.ResetAt = t
+	}
+	return b, true
+}
+
+func parseResetTime(s string) (time.Time, bool) {
+	if s == "" {
+		return time.Time{}, false
+	}
+	loc := time.FixedZone("CST", 8*3600)
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
+		if t, err := time.ParseInLocation(layout, s, loc); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func num(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case json.Number:
+		f, err := x.Float64()
+		return f, err == nil
+	case string:
+		f, err := strconv.ParseFloat(x, 64)
+		return f, err == nil
+	}
+	return 0, false
+}
+
+// ===== 模型目录 =====
+
+func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
+	acc := m.pick()
+	if acc == nil {
+		return nil, errors.New("deveco 没有账号（请先登录）")
+	}
+	tok, err := m.ensureToken(ctx, acc)
+	if err != nil {
+		return nil, err
+	}
+	h := m.apiHeaders(tok)
+	u := studioBase + "/codeGenie/modelConfig?localVersion=0&pluginVersion=CLI." + clientVersion
+	st, raw, err := m.doJSON(ctx, http.MethodGet, u, h, nil)
+	if err != nil {
+		return nil, fmt.Errorf("deveco: 拉模型清单失败: %w", err)
+	}
+	if st != http.StatusOK {
+		return nil, fmt.Errorf("deveco: 模型清单 HTTP %d: %s", st, truncate(string(raw), 160))
+	}
+	var out struct {
+		Body struct {
+			InnerModels []struct {
+				Protocol  string `json:"protocol"`
+				ModelCfgs []struct {
+					ModelID       string `json:"model_id"`
+					ContextWindow int64  `json:"context_window"`
+					Output        any    `json:"output"`
+				} `json:"model_configs"`
+			} `json:"inner_models"`
+		} `json:"body"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("deveco: 解析模型清单失败: %w", err)
+	}
+	var models []core.ModelInfo
+	for _, im := range out.Body.InnerModels {
+		for _, mc := range im.ModelCfgs {
+			if mc.ModelID == "" {
+				continue
+			}
+			mi := core.ModelInfo{ID: mc.ModelID, Name: mc.ModelID, ContextWindow: mc.ContextWindow}
+			if f, ok := num(mc.Output); ok {
+				mi.MaxOutput = int64(f)
+			}
+			if im.Protocol != "" {
+				mi.Description = "协议:" + im.Protocol
+			}
+			models = append(models, mi)
+		}
+	}
+	if len(models) == 0 {
+		return nil, errors.New("deveco: modelConfig 未返回任何模型（可能需要实名/中国区账号）")
+	}
+	return models, nil
+}
+
+// ===== 反代 =====
+
+func (m *Module) Chat(ctx context.Context, req core.ChatRequest) (core.ChatResponse, error) {
+	acc := m.pick()
+	if acc == nil {
+		return core.ChatResponse{}, errors.New("deveco 没有账号（请先登录）")
+	}
+	tok, err := m.ensureToken(ctx, acc)
+	if err != nil {
+		return core.ChatResponse{}, err
+	}
+	model := strings.TrimPrefix(req.Model, modelPrefix)
+	msgs := make([]map[string]any, 0, len(req.Messages))
+	for _, mm := range req.Messages {
+		role := mm.Role
+		switch role {
+		case "system", "assistant", "user":
+		default:
+			role = "user"
+		}
+		msgs = append(msgs, map[string]any{"role": role, "content": mm.Content})
+	}
+	payload, _ := json.Marshal(map[string]any{"model": model, "messages": msgs, "stream": true})
+	h := m.apiHeaders(tok)
+	h.Set("Accept", "text/event-stream")
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, maasBase+"/chat/completions", bytes.NewReader(payload))
+	if err != nil {
+		return core.ChatResponse{}, err
+	}
+	httpReq.Header = h
+	resp, err := m.http.Do(httpReq)
+	if err != nil {
+		return core.ChatResponse{}, fmt.Errorf("deveco: 推理请求失败: %w", err)
+	}
+	defer resp.Body.Close()
+	defer m.exitQueue(acc, model, tok)
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode == http.StatusUnauthorized {
+			return core.ChatResponse{}, fmt.Errorf("deveco: 登录态失效（401），请重新登录: %s", truncate(string(raw), 120))
+		}
+		return core.ChatResponse{}, fmt.Errorf("deveco: 推理 HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))
+	}
+	var text strings.Builder
+	var respID string
+	var usage core.Usage
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 64*1024), 8<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var ev map[string]any
+		if json.Unmarshal([]byte(data), &ev) != nil {
+			continue
+		}
+		if id, ok := ev["id"].(string); ok && id != "" {
+			respID = id
+		}
+		if u, ok := ev["usage"].(map[string]any); ok {
+			if v, ok := num(u["prompt_tokens"]); ok {
+				usage.PromptTokens = int(v)
+			}
+			if v, ok := num(u["completion_tokens"]); ok {
+				usage.CompletionTokens = int(v)
+			}
+		}
+		if chs, ok := ev["choices"].([]any); ok && len(chs) > 0 {
+			if ch, ok := chs[0].(map[string]any); ok {
+				if d, ok := ch["delta"].(map[string]any); ok {
+					if s, ok := d["content"].(string); ok {
+						text.WriteString(s)
+					}
+					if s, ok := d["reasoning_content"].(string); ok {
+						text.WriteString(s)
+					}
+				}
+				if msg, ok := ch["message"].(map[string]any); ok {
+					if s, ok := msg["content"].(string); ok {
+						text.WriteString(s)
+					}
+				}
+			}
+		}
+	}
+	return core.ChatResponse{ID: respID, Model: model, Content: text.String(), Usage: usage}, nil
+}
+
+func (m *Module) exitQueue(acc *account, model, tok string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	u := studioBase + "/sse/codeGenie/exitSessionQueue?modelId=" + url.QueryEscape(model)
+	_, _, _ = m.doJSON(ctx, http.MethodPost, u, m.apiHeaders(tok), []byte("{}"))
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
+}
+
+func hexN(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func fingerprint(tok string) string {
+	sum := sha1.Sum([]byte(tok))
+	return hex.EncodeToString(sum[:5])
+}
