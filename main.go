@@ -1,5 +1,5 @@
-// 空网关：只提供 HTTP 服务器 + 模块注册表 + 最小面板，不含任何渠道逻辑。
-// 各 agent 的反代/登录/签到/余额/模型都以 Module 形式注册进来（见 internal/core）。
+// 空网关：四个功能分区（登录 / 签到 / 反代 / 查询模型余额）的骨架，
+// 四个 agent 的槽位都已建好，但分区还没接入任何模块实现。
 package main
 
 import (
@@ -29,7 +29,26 @@ func main() {
 	}
 
 	reg := core.NewRegistry()
-	// 模块挂载点：现在为空。以后每个 agent 在这里 Register(...)。
+
+	// 四个 agent 的槽位（四个功能分区都是空的，等以后接模块）。
+	wb := core.NewAgent("workbuddy", "WorkBuddy", "workbuddy:")
+	wb.Regions = []string{"cn", "global"}
+	reg.Register(wb)
+
+	trae := core.NewAgent("trae", "Trae", "trae:")
+	trae.Regions = []string{"cn", "global"}
+	reg.Register(trae)
+
+	mm := core.NewAgent("minimax", "MiniMax", "minimax:")
+	mm.Regions = []string{"cn", "global"}
+	reg.Register(mm)
+
+	dv := core.NewAgent("deveco", "DevEco Code", "deveco:")
+	dv.Regions = []string{"cn"}
+	reg.Register(dv)
+
+	// 模块挂载点：以后每个 agent 的四个功能各 Register 实现：
+	//   agent.SetLogin(x) / SetCheckin(x) / SetRelay(x) / SetQuota(x)
 
 	mux := http.NewServeMux()
 	core.RegisterGatewayRoutes(mux, reg, time.Now())
@@ -38,7 +57,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("listen %s: %v", *listen, err)
 	}
-	log.Printf("k7m3p gateway listening on %s (modules=%d)", *listen, len(reg.All()))
+	log.Printf("k7m3p gateway listening on %s (agents=%d, zones=%d)", *listen, len(reg.All()), len(core.Zones))
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
 	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
