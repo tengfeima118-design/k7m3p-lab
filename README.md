@@ -49,6 +49,13 @@
 - `POST /v1/chat/completions` → 按 `模型前缀` 路由到对应 agent 的 Relayer；api_key 非空时需 `Authorization: Bearer <key>`
 - 每次请求计入 `stats`，限流/额度错误（429 / 6004 / 14018 / 402）记入 `limits`（含从文案抠出的 UTC+8 重置时间）
 
+## Trae 登录：固定 17388 本地回调 + 在线探测
+`traectl.StartLoginWithFixedCallback(prod, opt, 17388)`：授权页「认证中」会探 `127.0.0.1:17388`，
+探不到就不发凭据。所以：① 端口固定 17388（不能随机，被占时报错不回退）；② 无凭据参数的请求回 200 + CORS 且不结束会话；
+③ OPTIONS 预检回 204 + CORS；④ 成功/失败回调后关监听。依据：wb6 `internal/panel/trae_login.go` 与
+MangMax/trae-workbuddy-switch `crates/buddy-switch-core/src/modules/trae/oauth.rs`。
+重复发起登录会关掉旧 17388 会话，旧 session 轮询返回「已被新的登录会话取代」。
+
 ## 构建（固定签名）
 `patches/build_apk.sh` 从 GitHub Secrets 取 `KEYSTORE_BASE64`（base64 的 `gw7.ks`）与 `KEYSTORE_PASSWORD`，
 不再现场 `keytool -genkeypair`。密钥原件在 `/sdcard/opeRit/root/keys/`（`gw7.ks` / `gw7.key` / `gw7.crt` / `gw7.password`）。

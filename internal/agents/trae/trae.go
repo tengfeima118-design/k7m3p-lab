@@ -183,7 +183,21 @@ func (m *Module) StartLogin(ctx context.Context, region string) (core.LoginSessi
 		opt.LoginHost = "https://www.trae.ai"
 		opt.APIHost = "https://ug-normal.trae.ai"
 	}
-	sess, err := traectl.StartLoginWithCallback(prod, opt, CallbackURL)
+	// 17388 是固定端口：发起新登录前先关掉旧会话（否则 bind 失败）。
+	m.mu.Lock()
+	for _, ls := range m.sessions {
+		if ls == nil || ls.sess == nil {
+			continue
+		}
+		ls.sess.Close() // 释放 17388，让新会话能绑定
+		if !ls.done {
+			ls.done = true
+			ls.err = "已被新的登录会话取代，请在最新一次登录里完成授权"
+		}
+	}
+	m.mu.Unlock()
+	// 固定 17388 起本地回调 + 在线探测服务（授权页会探 127.0.0.1:17388 判客户端在线）。
+	sess, err := traectl.StartLoginWithFixedCallback(prod, opt, traectl.TraeCallbackPort)
 	if err != nil {
 		return core.LoginSession{}, err
 	}
@@ -204,7 +218,7 @@ func (m *Module) StartLogin(ctx context.Context, region string) (core.LoginSessi
 		AuthURL:        loginURL,
 		AuthURL2:       sess.URL,
 		NeedLoginFirst: true,
-		Message:        "先打开登录页完成 Trae 登录（登录成功会自动跳到授权页）；若已登录，直接打开授权页链接",
+		Message:        "先打开登录页完成 Trae 登录（登录成功会自动跳到授权页，回调 http://127.0.0.1:17388/authorize）；若已登录，直接打开授权页链接",
 	}, nil
 }
 
@@ -215,6 +229,13 @@ func (m *Module) PollLogin(ctx context.Context, sessionID string) (core.LoginRes
 	if ls == nil {
 		return core.LoginResult{}, fmt.Errorf("unknown trae login session")
 	}
+	m.mu.Lock()
+	if ls.err != "" {
+		e := ls.err
+		m.mu.Unlock()
+		return core.LoginResult{Done: true, Error: e}, nil
+	}
+	m.mu.Unlock()
 	st := ls.sess.Status()
 	switch st["state"] {
 	case "success":
@@ -237,9 +258,11 @@ func (m *Module) PollLogin(ctx context.Context, sessionID string) (core.LoginRes
 				uid = snap.UserID
 			}
 		}
+		ls.sess.Close() // 拿到凭据后关掉 17388 监听，不占端口
 		return core.LoginResult{Done: true, UID: uid, Label: ls.label, Message: "Trae 登录成功"}, nil
 	case "error":
 		err, _ := st["error"].(string)
+		ls.sess.Close()
 		return core.LoginResult{Done: true, Error: err}, nil
 	default:
 		return core.LoginResult{Done: false, Message: "等待浏览器授权"}, nil
