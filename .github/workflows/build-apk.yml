@@ -24,7 +24,17 @@ jobs:
         with:
           packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
       - name: 构建 APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: bash patches/build_apk.sh
+
+      - name: 打印签名指纹（每次构建必须相同）
+        run: |
+          ls "${ANDROID_HOME}/build-tools"
+          APK=out/AgentHub-v7.apk
+          "${ANDROID_HOME}/build-tools/36.0.0/apksigner" verify --print-certs "$APK" | tee /tmp/certs.txt
+          echo "SIGN_FP=$(grep -m1 'SHA-256 digest' /tmp/certs.txt | sed 's/.*: //')" >> "$GITHUB_ENV"
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:

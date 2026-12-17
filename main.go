@@ -32,6 +32,13 @@ func main() {
 		_ = os.Chdir(dir)
 	}
 
+	cfg := core.LoadConfig(*cfgPath)
+	if cfg.APIKey != "" {
+		log.Printf("api_key 已设置（/v1 与面板设置页需要 Bearer）")
+	} else {
+		log.Printf("api_key 为空：/v1 不鉴权（本机 127.0.0.1 监听）")
+	}
+
 	reg := core.NewRegistry()
 
 	// 四个 agent 的槽位（四个功能分区都是空的，等以后接模块）。
@@ -77,6 +84,7 @@ func main() {
 	mux := http.NewServeMux()
 	core.RegisterGatewayRoutes(mux, reg, time.Now())
 	core.RegisterAgentRoutes(mux, reg)
+	core.RegisterV1Routes(mux, reg)
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

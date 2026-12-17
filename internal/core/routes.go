@@ -101,9 +101,15 @@ func RegisterAgentRoutes(mux *http.ServeMux, reg *Registry) {
 		defer cancel()
 		res, err := ck.Checkin(ctx)
 		if err != nil {
+			Stats.Record(a.ID, "checkin", Usage{}, err)
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 			return
 		}
+		Stats.Record(a.ID, "checkin", Usage{}, nil)
+		latestMu.Lock()
+		resCopy := res
+		latestCheckin[a.ID] = &resCopy
+		latestMu.Unlock()
 		writeJSON(w, http.StatusOK, res)
 	})
 
@@ -122,9 +128,16 @@ func RegisterAgentRoutes(mux *http.ServeMux, reg *Registry) {
 		defer cancel()
 		b, err := q.Balance(ctx)
 		if err != nil {
+			Stats.Record(a.ID, "quota", Usage{}, err)
+			Limits.NoteError(a.ID, "", err)
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 			return
 		}
+		Stats.Record(a.ID, "quota", Usage{}, nil)
+		// 余额缓存到内存（供面板直接显示，不用每次点按钮）
+		latestMu.Lock()
+		latestQuota[a.ID] = &b
+		latestMu.Unlock()
 		writeJSON(w, http.StatusOK, b)
 	})
 
@@ -170,9 +183,12 @@ func RegisterAgentRoutes(mux *http.ServeMux, reg *Registry) {
 		defer cancel()
 		resp, err := rel.Chat(ctx, req)
 		if err != nil {
+			Stats.Record(a.ID, "relay", Usage{}, err)
+			Limits.NoteError(a.ID, req.Model, err)
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 			return
 		}
+		Stats.Record(a.ID, "relay", resp.Usage, nil)
 		writeJSON(w, http.StatusOK, resp)
 	})
 

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -61,6 +62,51 @@ func RegisterGatewayRoutes(mux *http.ServeMux, reg *Registry, started time.Time)
 		writeJSON(w, http.StatusOK, agentView(a))
 	})
 
+	// 单 agent 状态汇总：账号 / 最近余额 / 用量计数 / 429 冷却 / 接入情况。
+	mux.HandleFunc("GET /panel/api/agents/{id}/state", func(w http.ResponseWriter, r *http.Request) {
+		a, ok := reg.Get(r.PathValue("id"))
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown agent"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		accounts := []AccountInfo{}
+		if al, ok := a.Login().(AccountLister); ok {
+			accounts = al.Accounts(ctx)
+		}
+		if al, ok := a.Quota().(AccountLister); ok && len(accounts) == 0 {
+			accounts = al.Accounts(ctx)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "agent": a.ID, "name": a.Name, "zones": a.Zones(),
+			"accounts": accounts,
+			"quota":    LatestQuota(a.ID),
+			"checkin":  LatestCheckin(a.ID),
+			"stats":    Stats.Get(a.ID),
+			"limits":   Limits.List(a.ID),
+		})
+	})
+
+	// 网关设置：读/改 api_key（空 = 不鉴权，与 wb2api 同语义）。
+	mux.HandleFunc("GET /panel/api/settings", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"api_key_empty": Cfg().APIKey == "", "api_key_set": Cfg().APIKey != ""})
+	})
+	mux.HandleFunc("POST /panel/api/settings/api_key", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			APIKey string `json:"api_key"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if err := SetAPIKey(req.APIKey); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "api_key_empty": Cfg().APIKey == ""})
+	})
+
 	mux.HandleFunc("GET /panel/{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(panelHTML))
@@ -98,6 +144,8 @@ a{color:#7cc4ff}
 pre{margin:6px 0 0;padding:8px;background:#0e1319;border:1px solid #222c38;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:220px;overflow:auto}
 </style></head><body>
 <header><h1>Gateway · 四个功能分区</h1><div class="dim" id="ver">加载中…</div></header>
+<div class="card"><div class="agent-title"><b>网关设置</b><span class="dim">/v1 鉴权（空 = 不鉴权）</span></div>
+<div class="row"><input id="apikey" placeholder="api_key（留空 = 不鉴权）"><button onclick="saveKey()">保存</button><span class="dim" id="keystate"></span></div></div>
 <div id="cards"><div class="card dim">加载中…</div></div>
 <script>
 const ZL={login:'登录',checkin:'签到',relay:'反代',quota:'查询模型余额'};
@@ -160,6 +208,7 @@ async function doCheckin(id,btn){
   if(r.error){ out.innerHTML='<span class="err">'+esc(r.error)+'</span>'; return; }
   const cls=(r.status==='ok'||r.status==='already')?'ok':'err';
   out.innerHTML='<span class="'+cls+'">['+esc(r.status)+']</span> '+esc(r.message)+' <span class="dim">'+esc(fmtTime(r.at))+'</span>';
+  loadState(id);
 }
 
 // ===== 查询模型余额 =====
@@ -174,6 +223,7 @@ async function doQuota(id,btn){
   if(r.note) h+='<div class="dim">'+esc(r.note)+'</div>';
   if(r.fetched_at) h+='<div class="dim">查询时间 '+esc(fmtTime(r.fetched_at))+'</div>';
   out.innerHTML=h;
+  loadState(id);
 }
 
 // ===== 模型列表 =====
@@ -216,6 +266,54 @@ async function doRelay(id,btn){
   out.innerHTML=h;
 }
 
+// ===== 网关设置 =====
+async function loadKeyState(){
+  const r=await api('GET','/panel/api/settings');
+  const el=document.getElementById('keystate');
+  if(r.error){ el.innerHTML='<span class="err">'+esc(r.error)+'</span>'; return; }
+  el.innerHTML = r.api_key_empty ? '当前：空（不鉴权）' : '当前：已设置';
+}
+async function saveKey(){
+  const v=document.getElementById('apikey').value.trim();
+  const r=await api('POST','/panel/api/settings/api_key',{api_key:v});
+  const el=document.getElementById('keystate');
+  if(r.error){ el.innerHTML='<span class="err">'+esc(r.error)+'</span>'; return; }
+  el.innerHTML = r.api_key_empty ? '已保存：空（不鉴权）' : '已保存：已设置';
+}
+
+// ===== 单 agent 状态（账号 / 余额 / 用量 / 429） =====
+async function loadState(id){
+  const r=await api('GET','/panel/api/agents/'+id+'/state');
+  const el=document.getElementById('state-'+id);
+  if(!el) return;
+  if(r.error){ el.innerHTML='<span class="err">'+esc(r.error)+'</span>'; return; }
+  let h='';
+  const accs=r.accounts||[];
+  h+='<div class="dim">账号 '+accs.length+' 个</div>';
+  accs.forEach(function(a){
+    h+='<div>· '+esc(a.label||a.uid)+' <span class="dim">'+esc(a.uid||'')+' '+esc(a.region||'')+(a.expires_at?'　到期 '+esc(fmtTime(a.expires_at)):'')+'</span></div>';
+  });
+  if(r.quota){
+    const q=r.quota;
+    h+='<div>余额 <span class="ok">'+esc(q.available)+'</span>'+(q.used?'　已用 '+esc(q.used):'')+'　单位 '+(q.unit||'-')+(q.reset_at?'　到期 '+esc(fmtTime(q.reset_at)):'')+'</div>';
+  } else {
+    h+='<div class="dim">余额未查询（点下面「查询余额」）</div>';
+  }
+  if(r.checkin){ h+='<div class="dim">上次签到 ['+esc(r.checkin.status)+'] '+esc(r.checkin.message)+' '+esc(fmtTime(r.checkin.at))+'</div>'; }
+  const s=r.stats||{};
+  h+='<div class="dim">请求 '+esc(s.requests||0)+' 成功 '+esc(s.ok||0)+' 失败 '+esc(s.errors||0)+' · tokens '+esc(s.prompt_tokens||0)+'/'+esc(s.completion_tokens||0)+'</div>';
+  if(s.last_error) h+='<div class="dim err">最近错误（'+esc(fmtTime(s.last_error_at))+'）：'+(s.last_error)+'</div>';
+  const lim=r.limits||[];
+  if(lim.length){
+    lim.forEach(function(l){
+      h+='<div class="err">限流：'+esc(l.model||'(账号级)')+' '+esc(l.kind)+(l.reset_at?'　上游重置 '+esc(fmtTime(l.reset_at)):'')+'　最快重试 '+esc(fmtTime(l.until))+'</div>';
+    });
+  } else {
+    h+='<div class="dim">429 / 冷却：未限流</div>';
+  }
+  el.innerHTML=h;
+}
+
 // ===== 渲染 =====
 function renderAgents(d){
   const cards=document.getElementById('cards');
@@ -226,6 +324,7 @@ function renderAgents(d){
     let ro=''; regions.forEach(function(rg){ ro+='<option value="'+esc(rg)+'">'+esc(rg)+'</option>'; });
     h+='<div class="card" id="card-'+a.id+'">';
     h+='<div class="agent-title"><b>'+esc(a.name)+'</b><span class="dim">'+esc(a.id)+' · 前缀 '+esc(a.model_prefix)+'</span>';
+
     regions.forEach(function(rg){ h+='<span class="badge reg">'+esc(rg)+'</span>'; });
     (a.zones||[]).forEach(function(z){ h+='<span class="badge '+(z.filled?'on':'off')+'">'+esc(z.label)+' '+(z.filled?'已接入':'未接入')+'</span>'; });
     h+='</div>';
@@ -249,6 +348,7 @@ function renderAgents(d){
     h+='<div class="row" style="margin-top:6px"><button onclick="doRelay(\''+a.id+'\',this)"'+(filled.relay?'':' disabled')+'>发送</button></div>';
     if(!filled.relay) h+='<div class="dim">反代分区未接入</div>';
     h+='<div class="out" id="out-models-'+a.id+'"></div><div class="out" id="out-relay-'+a.id+'"></div></div>';
+    h+='<div class="sec"><h3>状态（账号 / 余额 / 用量 / 429）</h3><div class="out" id="state-'+a.id+'"></div></div>';
     h+='</div>';
   }
   cards.innerHTML=h;
@@ -261,8 +361,9 @@ async function refreshHead(){
   return d;
 }
 (async function init(){
+  await loadKeyState();
   const d=await refreshHead();
-  if(d) renderAgents(d);
+  if(d){ renderAgents(d); (d.agents||[]).forEach(function(a){ loadState(a.id); }); }
   setInterval(refreshHead,5000);
 })();
 </script></body></html>`

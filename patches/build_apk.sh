@@ -53,12 +53,17 @@ cp "$BG/base.apk" "$BG/unsigned.apk"
 
 # 7. 对齐 + 签名
 "$BT/zipalign" -P 16 -f 4 "$BG/unsigned.apk" "$BG/aligned.apk"
-KS="$RUNNER_TEMP/gw7.ks"; KP="gw7pass123"
-if [ ! -f "$KS" ]; then
-  keytool -genkeypair -keystore "$KS" -alias gw7 -keyalg RSA -keysize 2048 -validity 10000 \
-    -storepass "$KP" -keypass "$KP" -dname "CN=GW7, OU=Self, O=GW7, L=NA, ST=NA, C=CN" >/dev/null 2>&1
+# 固定签名：从 GitHub Secrets 取（KEYSTORE_BASE64 = base64(gw7.ks)，KEYSTORE_PASSWORD = gw7pass123）。
+# 不允许再现场 keytool -genkeypair：那会让每次构建指纹都变，覆盖安装必失败、卸载重装清数据。
+# 参考 wb2api .github/workflows/build-apk.yml L225-245 的做法。
+KS="$RUNNER_TEMP/gw7.ks"
+if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ]; then
+  echo "::error::缺 KEYSTORE_BASE64 / KEYSTORE_PASSWORD secret（固定签名必需，不允许随机生成）"
+  exit 1
 fi
-printf '%s\n' "$KP" > "$RUNNER_TEMP/ks4.pass"
+echo "$KEYSTORE_BASE64" | base64 -d > "$KS"
+[ -s "$KS" ] || { echo "::error::KEYSTORE_BASE64 解出来是空"; exit 1; }
+printf '%s\n' "$KEYSTORE_PASSWORD" > "$RUNNER_TEMP/ks4.pass"
 APK="$OUT/AgentHub-v7.apk"
 "$BT/apksigner" sign --ks "$KS" --ks-pass "file:$RUNNER_TEMP/ks4.pass" \
   --ks-key-alias gw7 --min-sdk-version 24 \

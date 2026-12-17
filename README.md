@@ -40,7 +40,19 @@
 - `GET /healthz` → `{"ok":true,"service":"k7m3p-gateway"}`
 - `GET /panel/api/overview` → 四分区总览（zones / agents / filled / total）
 - `GET /panel/api/agents/{id}/zones` → 单 agent 四分区详情
-- `GET /panel/` → 面板：表格列出每个 agent × 四个分区（已接入/未接入）
+- `GET /panel/` → 面板：四分区操作（登录 / 签到 / 查余额 / 反代）+ 每个 agent 的**状态区**（账号清单、最近余额、用量计数、429 冷却）+ 网关设置（api_key）
+- `GET /panel/api/agents/{id}/state` → `{accounts, quota, checkin, stats, limits, zones}`
+- `GET /panel/api/settings` / `POST /panel/api/settings/api_key` → 读写 config.json 的 api_key（空 = 不鉴权）
+
+统一 OpenAI 兼容入口（core/v1.go）：
+- `GET /v1/models` → 四家模型合并（id 带 agent 前缀）
+- `POST /v1/chat/completions` → 按 `模型前缀` 路由到对应 agent 的 Relayer；api_key 非空时需 `Authorization: Bearer <key>`
+- 每次请求计入 `stats`，限流/额度错误（429 / 6004 / 14018 / 402）记入 `limits`（含从文案抠出的 UTC+8 重置时间）
+
+## 构建（固定签名）
+`patches/build_apk.sh` 从 GitHub Secrets 取 `KEYSTORE_BASE64`（base64 的 `gw7.ks`）与 `KEYSTORE_PASSWORD`，
+不再现场 `keytool -genkeypair`。密钥原件在 `/sdcard/opeRit/root/keys/`（`gw7.ks` / `gw7.key` / `gw7.crt` / `gw7.password`）。
+指纹（SHA-256）：`01:64:28:89:46:67:44:ED:C2:DE:6A:93:39:84:0D:8F:FA:E6:2C:68:77:73:5E:E3:E7:5D:95:F7:28:3C:E3:D0`
 
 四分区统一接口（core/routes.go）：
 - `POST /api/{agent}/login/start` body `{"region":"cn"}` → `{session_id, auth_url}`
