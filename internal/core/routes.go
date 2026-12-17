@@ -138,6 +138,7 @@ func RegisterAgentRoutes(mux *http.ServeMux, reg *Registry) {
 		latestMu.Lock()
 		latestQuota[a.ID] = &b
 		latestMu.Unlock()
+		AppendBalance(a.ID, b) // 余额快照落盘（趋势页用）
 		writeJSON(w, http.StatusOK, b)
 	})
 

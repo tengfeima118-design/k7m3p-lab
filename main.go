@@ -85,6 +85,8 @@ func main() {
 	core.RegisterGatewayRoutes(mux, reg, time.Now())
 	core.RegisterAgentRoutes(mux, reg)
 	core.RegisterV1Routes(mux, reg)
+	core.RegisterUnifiedRoutes(mux, reg)
+	core.SetStatsDir("stats") // cwd 已经是数据根（数据根的上一级就是 config 所在目录）
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

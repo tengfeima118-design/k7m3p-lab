@@ -49,6 +49,25 @@
 - `POST /v1/chat/completions` → 按 `模型前缀` 路由到对应 agent 的 Relayer；api_key 非空时需 `Authorization: Bearer <key>`
 - 每次请求计入 `stats`，限流/额度错误（429 / 6004 / 14018 / 402）记入 `limits`（含从文案抠出的 UTC+8 重置时间）
 
+## 四家共用面板（单页面，左侧导航）
+
+`/panel/` 一个页面，左侧七项：账号池 / 用量 / 积分构成 / 余额趋势 / 模型与档位 / API 接口设置 / 运行日志。
+数据来自统一接口（四家合并，每条带 `agent`）：
+
+| 接口 | 内容 |
+|---|---|
+| `GET /panel/api/accounts` | 四家账号混排（余额、到期、429 冷却、分区接入） |
+| `GET /panel/api/usage` | 当日 + 累计用量（按 agent；落盘 `data/stats/usage-YYYY-MM-DD.json`） |
+| `GET /panel/api/packages` | 积分构成：四家额度包逐包明细（PackageLister 可选接口） |
+| `GET /panel/api/balance_history?days=30` | 余额趋势（`data/stats/balance.jsonl`，每次查余额落一条） |
+| `GET /panel/api/models` | 四家模型合并 |
+| `GET /panel/api/config` | api_key 状态、监听地址、路由 |
+| `GET /panel/api/logs` | 最近 200 条运行日志 |
+| `POST /panel/api/settings/api_key` | 改 api_key（写 config.json） |
+
+用量与余额历史落盘，**重启后不丢**（`core.SetStatsDir("stats")`，相对数据根）。
+PackageLister：workbuddy（billing.Accounts 逐包）、trae（EntUsage 权益包）、minimax（credit details 逐包）、deveco（单行）。
+
 ## Trae 登录：固定 17388 本地回调 + 在线探测
 `traectl.StartLoginWithFixedCallback(prod, opt, 17388)`：授权页「认证中」会探 `127.0.0.1:17388`，
 探不到就不发凭据。所以：① 端口固定 17388（不能随机，被占时报错不回退）；② 无凭据参数的请求回 200 + CORS 且不结束会话；
