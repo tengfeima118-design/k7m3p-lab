@@ -121,8 +121,14 @@ async function startLogin(id){
   out.innerHTML='<span class="dim">正在获取授权链接…</span>';
   const r=await api('POST','/api/'+id+'/login/start',{region:rg});
   if(r.error){ out.innerHTML='<span class="err">'+esc(r.error)+'</span>'; return; }
-  let h='<div>授权链接：<a href="'+esc(r.auth_url)+'" target="_blank" rel="noopener">'+esc(r.auth_url)+'</a></div>';
-  if(r.auth_url2) h+='<div>备用链接：<a href="'+esc(r.auth_url2)+'" target="_blank" rel="noopener">'+esc(r.auth_url2)+'</a></div>';
+  let h='';
+  if(r.need_login_first){
+    h+='<div>① 先打开登录页：<a href="'+esc(r.auth_url)+'" target="_blank" rel="noopener">'+esc(r.auth_url)+'</a></div>';
+    if(r.auth_url2) h+='<div>② 登录成功会自动跳到授权页；已经登录过可直接打开：<a href="'+esc(r.auth_url2)+'" target="_blank" rel="noopener">'+esc(r.auth_url2)+'</a></div>';
+  } else {
+    h+='<div>授权链接：<a href="'+esc(r.auth_url)+'" target="_blank" rel="noopener">'+esc(r.auth_url)+'</a></div>';
+    if(r.auth_url2) h+='<div>备用链接：<a href="'+esc(r.auth_url2)+'" target="_blank" rel="noopener">'+esc(r.auth_url2)+'</a></div>';
+  }
   if(r.user_code) h+='<div>验证码：<b>'+esc(r.user_code)+'</b></div>';
   if(r.message) h+='<div class="dim">'+esc(r.message)+'</div>';
   h+='<div class="dim" id="poll-'+id+'">等待授权…（每 2.5 秒轮询）</div>';

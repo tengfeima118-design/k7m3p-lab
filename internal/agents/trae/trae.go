@@ -190,10 +190,21 @@ func (m *Module) StartLogin(ctx context.Context, region string) (core.LoginSessi
 	m.mu.Lock()
 	m.sessions[sess.ID] = &loginSession{sess: sess, product: prod.Key, started: time.Now()}
 	m.mu.Unlock()
+	// 参考实现（workbuddy2api-panel internal/panel/trae_login.go）的实测结论：
+	// 直接打开 /authorization 在「认证中」会因拿不到登录态而显示「登录失败 网络错误」，
+	// 必须先去站点登录页（/login?redirect_url=<authorization>），登录完成后站点自己
+	// 跳回授权页。所以 AuthURL 给登录跳转页，AuthURL2 给授权页，NeedLoginFirst=true。
+	loginHost := "https://www.trae.cn"
+	if prod.Edition == traectl.EditionIntl {
+		loginHost = "https://www.trae.ai"
+	}
+	loginURL := loginHost + "/login?redirect_url=" + url.QueryEscape(sess.URL)
 	return core.LoginSession{
-		SessionID: sess.ID,
-		AuthURL:   sess.URL,
-		Message:   "在浏览器打开授权页登录 Trae；完成后会自动回调网关并保存凭据",
+		SessionID:      sess.ID,
+		AuthURL:        loginURL,
+		AuthURL2:       sess.URL,
+		NeedLoginFirst: true,
+		Message:        "先打开登录页完成 Trae 登录（登录成功会自动跳到授权页）；若已登录，直接打开授权页链接",
 	}, nil
 }
 
