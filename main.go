@@ -14,6 +14,7 @@ import (
 	"k7m3p/internal/agents/deveco"
 	"k7m3p/internal/agents/minimax"
 	"k7m3p/internal/agents/trae"
+	"k7m3p/internal/agents/workbuddy"
 	"k7m3p/internal/core"
 	"k7m3p/internal/netfix"
 )
@@ -36,6 +37,11 @@ func main() {
 	// 四个 agent 的槽位（四个功能分区都是空的，等以后接模块）。
 	wb := core.NewAgent("workbuddy", "WorkBuddy", "workbuddy:")
 	wb.Regions = []string{"cn", "global"}
+	wbMod := workbuddy.New(filepath.Join("data", "agents", "workbuddy", "accounts"))
+	wb.SetLogin(wbMod)
+	wb.SetCheckin(wbMod)
+	wb.SetRelay(wbMod)
+	wb.SetQuota(wbMod)
 	reg.Register(wb)
 
 	traeAg := core.NewAgent("trae", "Trae", "trae:")

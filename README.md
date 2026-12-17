@@ -21,18 +21,19 @@
 
 | agent | 模型前缀 | 区域 | 登录 | 签到 | 反代 | 查询模型余额 |
 |---|---|---|---|---|---|---|
-| workbuddy | workbuddy: | cn, global | 未接入 | 未接入 | 未接入 | 未接入 |
+| workbuddy | workbuddy: | cn, global | **已接入** | **已接入** | **已接入** | **已接入** |
 | trae | trae: | cn, global | **已接入** | **已接入** | **已接入** | **已接入** |
 | minimax | minimax: | cn, global | **已接入** | **已接入** | **已接入** | **已接入** |
 | deveco | deveco: | cn | **已接入** | **已接入**（no_task，无签到） | **已接入** | **已接入** |
 
-已接入 3 家（12/16 分区）：
+已接入 4 家（16/16 分区）：
+- **workbuddy** = vendor EchoPing07/Buddy-2API-Go 的 `internal/upstream`（client/fingerprint/cache_key/classify/images）
+  + `internal/auth`（token.go）+ `internal/billing`；`internal/config` 只取端点表（bcrypt 不要）；
+  外层 `internal/agents/workbuddy/workbuddy.go` 实现四接口（设备流登录、CN 签到、get-user-resource 余额、
+  /v3/config 模型、/v2/chat/completions 反代 SSE 聚合）。
 - **trae** = vendor XCool-603/trae2api 的 `internal/traectl` + `vscdb`（纯标准库）；
 - **minimax** = vendor workbuddy2api-panel 的 `internal/minimax`（+ appdir）；
 - **deveco** = 无现成项目，按 2026-12 实测协议手写。
-
-Trae 模块 = vendor 自 XCool-603/trae2api 的 `internal/traectl`（12 个文件，纯标准库）+ vscdb（3 文件），
-只改 import 路径与回调地址（回调统一走网关 17864 的 /login/callback）。
 
 ## 接口
 
@@ -64,4 +65,4 @@ patches/build_apk.sh        GHA 手编 APK 链 → out/AgentHub-v7.apk
 
 ## 下一步
 
-空网关验收后，按分区逐个拆反代项目的功能装进来（先一家一功能）。
+四家 16/16 分区全部接入；待真机实测登录/签到/余额/反代。
