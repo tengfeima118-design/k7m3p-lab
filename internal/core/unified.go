@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -164,7 +166,10 @@ func RegisterUnifiedRoutes(mux *http.ServeMux, reg *Registry) {
 				days = n
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "days": days, "points": BalanceHistory(days)})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "days": days, "points": BalanceHistory(days),
+			"daily": DailyFlows(days), "samples": BalancePointCount(),
+		})
 	})
 
 	// 模型与档位：四家模型合并。
@@ -204,8 +209,82 @@ func RegisterUnifiedRoutes(mux *http.ServeMux, reg *Registry) {
 		})
 	})
 
+	// 立即刷新四家余额（面板按钮；自动每 30 分钟也会跑一次）。
+	mux.HandleFunc("POST /panel/api/refresh_balances", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": RefreshBalances(reg)})
+	})
+
 	// 运行日志。
 	mux.HandleFunc("GET /panel/api/logs", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "logs": RecentLogs(200)})
+	})
+}
+
+// 下游 Key 管理 + API 接入信息（照 wb2api internal/panel/access.go 的路由）。
+func RegisterAccessRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /panel/api/access", func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if l := Cfg().Listen; l != "" {
+			host = l
+		}
+		base := "http://" + host
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "openai_base_url": base + "/v1", "claude_base_url": base,
+			"auth_header": "Authorization: Bearer <你的 Key> 或 x-api-key: <你的 Key>",
+			"has_dkeys":   true,
+		})
+	})
+
+	mux.HandleFunc("GET /panel/api/dkeys", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "keys": DKeys.List()})
+	})
+
+	mux.HandleFunc("POST /panel/api/dkeys", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name          string  `json:"name"`
+			Unlimited     *bool   `json:"unlimited"`
+			CreditLimit   float64 `json:"credit_limit"`
+			MaxConcurrent *int    `json:"max_concurrent"`
+			RatePerMinute *int    `json:"rate_per_minute"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		unlimited := body.Unlimited == nil || *body.Unlimited
+		mc, rpm := 0, 0
+		if body.MaxConcurrent != nil {
+			mc = *body.MaxConcurrent
+		}
+		if body.RatePerMinute != nil {
+			rpm = *body.RatePerMinute
+		}
+		k, secret, err := DKeys.Create(strings.TrimSpace(body.Name), unlimited, body.CreditLimit, mc, rpm)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		Logf("info", "", "已创建下游 API Key id="+k.ID+" name="+k.Name)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "key": k, "secret": secret})
+	})
+
+	mux.HandleFunc("POST /panel/api/dkeys/{id}/toggle", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Enabled bool `json:"enabled"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if !DKeys.SetEnabled(r.PathValue("id"), body.Enabled) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "key not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("POST /panel/api/dkeys/{id}/remove", func(w http.ResponseWriter, r *http.Request) {
+		if !DKeys.Delete(r.PathValue("id")) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "key not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 }

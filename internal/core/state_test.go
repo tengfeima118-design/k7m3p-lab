@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLimitsNoteErrorRateLimit(t *testing.T) {
@@ -19,7 +20,9 @@ func TestLimitsNoteErrorRateLimit(t *testing.T) {
 }
 
 func TestLimitsNoteErrorResetTime(t *testing.T) {
-	msg := "workbuddy 6004 将在 2026-12-18 03:00:00 重置"
+	// 重置时间取「明天 03:00」——写死日期会在过期后让 List 把条目当过期清掉（静态日期不可靠）。
+	future := time.Now().In(softRateResetLoc).AddDate(0, 0, 1)
+	msg := "workbuddy 6004 将在 " + future.Format("2006-01-02") + " 03:00:00 重置"
 	Limits.NoteError("workbuddy", "m2", errors.New(msg))
 	var found bool
 	for _, c := range Limits.List("workbuddy") {

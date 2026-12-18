@@ -14,19 +14,29 @@ import (
 // 网关按前缀找 agent，去掉前缀后交给该 agent 的 Relayer。
 // 鉴权与 wb2api 同语义：config.json 的 api_key 为空 = 不鉴权；非空则要求 Bearer。
 
-func bearerOK(r *http.Request) bool {
-	key := Cfg().APIKey
-	if key == "" {
-		return true
-	}
+func reqToken(r *http.Request) string {
 	a := r.Header.Get("Authorization")
 	if strings.HasPrefix(a, "Bearer ") {
 		a = strings.TrimSpace(a[len("Bearer "):])
 	}
 	if a == "" {
-		a = r.Header.Get("x-api-key")
+		a = strings.TrimSpace(r.Header.Get("x-api-key"))
 	}
-	return a == key
+	return a
+}
+
+// bearerOK 鉴权：api_key 为空 = 不鉴权；非空则接受 admin api_key 或启用的下游 Key（sk-dk-…）。
+func bearerOK(r *http.Request) bool {
+	key := Cfg().APIKey
+	if key == "" {
+		return true
+	}
+	return VerifyDKeyOrAdmin(key, reqToken(r))
+}
+
+// dkeyOf 若请求用的是下游 Key 则返回它（用于记账）。
+func dkeyOf(r *http.Request) *DKey {
+	return DKeys.Verify(reqToken(r))
 }
 
 func writeOpenAIError(w http.ResponseWriter, code int, msg string) {
@@ -94,6 +104,11 @@ func RegisterV1Routes(mux *http.ServeMux, reg *Registry) {
 			writeOpenAIError(w, http.StatusNotImplemented, a.ID+" relay 未接入")
 			return
 		}
+		dk := dkeyOf(r)
+		if dk != nil && !DKeys.Admit(dk, 0) {
+			writeOpenAIError(w, http.StatusTooManyRequests, "下游 Key 额度已用尽")
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 300*time.Second)
 		defer cancel()
 		resp, err := rel.Chat(ctx, ChatRequest{Model: model, Messages: req.Messages, Stream: false})
@@ -104,6 +119,9 @@ func RegisterV1Routes(mux *http.ServeMux, reg *Registry) {
 			return
 		}
 		Stats.Record(a.ID, "v1_chat", resp.Usage, nil)
+		if dk != nil {
+			DKeys.Record(dk, 0)
+		}
 		id := resp.ID
 		if id == "" {
 			id = "chatcmpl-" + fmt.Sprint(time.Now().UnixNano())

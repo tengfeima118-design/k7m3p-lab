@@ -144,7 +144,11 @@ var balHistMu sync.Mutex
 
 // AppendBalance 把一个余额快照追写到 data/stats/balance.jsonl。
 func AppendBalance(agent string, b Balance) {
-	p := BalancePoint{At: time.Now(), Agent: agent, Available: b.Available, Used: b.Used, Unit: b.Unit, ResetAt: b.ResetAt}
+	AppendBalanceAt(BalancePoint{At: time.Now(), Agent: agent, Available: b.Available, Used: b.Used, Unit: b.Unit, ResetAt: b.ResetAt})
+}
+
+// AppendBalanceAt 写入指定时间点的余额快照（测试/回填用）。
+func AppendBalanceAt(p BalancePoint) {
 	buf, _ := json.Marshal(p)
 	balHistMu.Lock()
 	defer balHistMu.Unlock()

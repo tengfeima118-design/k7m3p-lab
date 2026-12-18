@@ -68,6 +68,22 @@
 用量与余额历史落盘，**重启后不丢**（`core.SetStatsDir("stats")`，相对数据根）。
 PackageLister：workbuddy（billing.Accounts 逐包）、trae（EntUsage 权益包）、minimax（credit details 逐包）、deveco（单行）。
 
+## 余额自动刷新 + 每日净获得 + 下游 Key（2026-12-18）
+
+- `internal/core/autobal.go`：`RefreshBalances`（四家各查一次余额并落快照）、`StartBalanceAutoRefresh(reg, 30min)`；
+  `DailyFlows` 把 `balance.jsonl` 折成每日：相邻采样差 delta → `gained=max(0,delta)` / `consumed=max(0,-delta)` / `change=delta`，
+  按本地日汇总，今日 `full=false`。**净获得 > 0 = 当天真的进账（判签到成功）**。
+- `/panel/api/balance_history` 现在同时返回 `daily`（每日流量）与 `samples`（样本数）。
+- `POST /panel/api/refresh_balances`：面板「立即刷新余额」按钮（后台每 30 分钟自动跑一次，不点也会有）。
+- `internal/core/dkeys.go`：下游 Key（照 workbuddy2api dkeys）：`sk-dk-` + 16B 随机，只存 sha256 摘要（`digest`），
+  明文只创建时返回一次；`SetDKeysPath(data/dkeys.json)` 重启不丢；字段 name/unlimited/credit_limit/max_concurrent/rate_per_minute/used_credits/req_count。
+- 路由（照 wb2api panel/access.go）：`GET /panel/api/access`、`GET|POST /panel/api/dkeys`、
+  `POST /panel/api/dkeys/{id}/toggle`、`POST /panel/api/dkeys/{id}/remove`。
+- `/v1/*` 鉴权接受 admin api_key 或启用的下游 Key（`VerifyDKeyOrAdmin`）；下游 Key 请求会计 ReqCount。
+- 面板换成 workbuddy2api-android 的 CSS（45.9KB 令牌/组件，`.box`/`.kpis`/`table.acc`/`.tag`/`.bar`/`.vtabs`/`.acts-inner`/明暗）：
+  侧栏 7 项带 SVG 图标、顶栏（明暗切换/刷新/添加账号）、账号池 KPI 6 张 + 域筛选（全部/国内/国际）+ 账号表 + 登录弹层；
+  余额趋势页有柱状图 + 逐日明细表；API 接口设置页有 Base URL/鉴权 + 下游 Key 表 + 创建 Key + admin api_key。
+
 ## Trae 登录：固定 17388 本地回调 + 在线探测
 `traectl.StartLoginWithFixedCallback(prod, opt, 17388)`：授权页「认证中」会探 `127.0.0.1:17388`，
 探不到就不发凭据。所以：① 端口固定 17388（不能随机，被占时报错不回退）；② 无凭据参数的请求回 200 + CORS 且不结束会话；
