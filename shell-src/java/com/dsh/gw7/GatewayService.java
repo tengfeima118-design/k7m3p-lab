@@ -607,16 +607,12 @@ public class GatewayService extends Service {
         } catch (Throwable ignored) {}
     }
 
+    // 注意：两参数版 onTimeout(int startId, int fgsType) 是 API 35 才新增的，
+    // 而构建用的 android.jar 是 android-34-ext10 → 不能带 @Override 声明它（会编译失败）。
+    // 单参数版本已够用（前台服务超时统一走它）。
     @Override public void onTimeout(int startId) {
         appLog("前台服务超时被系统回收，挂 alarm 兜底");
         setState(1, "前台服务超时被系统回收", "已挂 5 分钟 alarm 兜回来自启");
-        armAlarm(this);
-        try { stopSelf(startId); } catch (Throwable ignored) {}
-    }
-
-    @Override public void onTimeout(int startId, int fgsType) {
-        appLog("前台服务超时被系统回收（type=" + fgsType + "）");
-        setState(1, "前台服务超时被系统回收", "已挂 alarm 兜回来自启");
         armAlarm(this);
         try { stopSelf(startId); } catch (Throwable ignored) {}
     }
