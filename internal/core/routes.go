@@ -222,7 +222,10 @@ func RegisterAgentRoutes(mux *http.ServeMux, reg *Registry) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("no pending login session"))
 	}
-	mux.HandleFunc("GET /login/callback", handler)
-	mux.HandleFunc("POST /login/callback", handler)
-	mux.HandleFunc("GET /callback", handler)
+	// 回调入口：华为 DevEco 授权页是「POST 表单」提交到 /callback（wb6 用无方法的 HandleFunc 才能接住，
+	// 之前这里只注册了 GET → POST 打到 Go 1.22 ServeMux 直接回 405 Method Not Allowed）。
+	// 所以 GET/POST 都要注册，另加 OPTIONS 应对预检。
+	for _, pat := range []string{"GET /login/callback", "POST /login/callback", "GET /callback", "POST /callback", "OPTIONS /callback"} {
+		mux.HandleFunc(pat, handler)
+	}
 }
