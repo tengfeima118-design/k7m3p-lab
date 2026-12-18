@@ -172,12 +172,16 @@ func RegisterUnifiedRoutes(mux *http.ServeMux, reg *Registry) {
 		})
 	})
 
-	// 模型与档位：四家模型合并。
+	// 模型与档位：四家模型合并。支持 ?agent=trae 只查一家；每条带 rate（统一倍率，0=未知）。
 	mux.HandleFunc("GET /panel/api/models", func(w http.ResponseWriter, r *http.Request) {
+		want := r.URL.Query().Get("agent")
 		ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 		defer cancel()
 		out := []map[string]any{}
 		for _, a := range reg.All() {
+			if want != "" && a.ID != want {
+				continue
+			}
 			rel := a.Relay()
 			if rel == nil {
 				continue
@@ -193,6 +197,7 @@ func RegisterUnifiedRoutes(mux *http.ServeMux, reg *Registry) {
 					"context_window": m.ContextWindow, "max_output": m.MaxOutput,
 					"description": m.Description,
 					"input_price": m.InputPrice, "output_price": m.OutputPrice,
+					"rate": m.Rate,
 				})
 			}
 		}

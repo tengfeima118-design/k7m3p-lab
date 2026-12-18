@@ -61,6 +61,9 @@ type ModelInfo struct {
 	Description   string  `json:"description,omitempty"`
 	InputPrice    float64 `json:"input_price,omitempty"`
 	OutputPrice   float64 `json:"output_price,omitempty"`
+	// Rate 统一倍率（0 = 未知）。从 Description 里的「倍率 x0.79 / 倍率 0.78」解析而来，
+	// 供面板按价格排序（越小越便宜）。没有倍率的上游（minimax/deveco）留 0。
+	Rate float64 `json:"rate,omitempty"`
 }
 
 // Balance 余额快照。

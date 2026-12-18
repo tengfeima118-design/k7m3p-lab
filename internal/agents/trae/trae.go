@@ -400,6 +400,7 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 			Name:          firstNonEmpty(mm.Display, mm.ID),
 			ContextWindow: int64(mm.ContextWindow),
 			Description:   fmt.Sprintf("倍率 %.2f", mm.ConsumptionRate),
+			Rate:          mm.ConsumptionRate,
 		})
 	}
 	return out, nil

@@ -562,6 +562,7 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 		mi := core.ModelInfo{ID: mm.ID, Name: firstNonEmpty(mm.Name, mm.ID)}
 		if mm.Credits != "" {
 			mi.Description = "倍率 " + mm.Credits
+			mi.Rate = core.ParseRate(mm.Credits)
 		}
 		out = append(out, mi)
 	}
@@ -570,6 +571,7 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 			mi := core.ModelInfo{ID: mm.ID, Name: firstNonEmpty(mm.Name, mm.ID)}
 			if mm.Credits != "" {
 				mi.Description = "倍率 " + mm.Credits
+				mi.Rate = core.ParseRate(mm.Credits)
 			}
 			out = append(out, mi)
 		}

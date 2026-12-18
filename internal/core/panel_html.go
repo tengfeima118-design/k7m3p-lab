@@ -993,8 +993,11 @@ pre.gwlog{margin:0;padding:14px 17px;font:11.5px/1.5 var(--mono);white-space:pre
   </section>
 
   <section class="view" id="view-models" hidden>
-    <div class="box"><header><h3>模型与档位<span class="hint">四家合并</span></h3><span class="grow"></span><span class="note" id="mdlSummary"></span><input id="mdlQ" placeholder="搜索模型 / vs"><button class="xs" id="btnModels">刷新</button></header>
-      <div class="tbl-wrap"><table class="acc"><thead><tr><th>agent</th><th>模型 id</th><th>名称</th><th>上下文</th><th>输出</th><th>说明</th></tr></thead><tbody id="mdlBody"></tbody></table></div>
+    <div class="box"><header><h3>模型与档位<span class="hint">四家合并 · 可按 agent 筛选、按倍率排序</span></h3><span class="grow"></span><span class="note" id="mdlSummary"></span>
+      <select id="mdlAgent" class="xs"><option value="">全部 agent</option><option value="workbuddy">workbuddy</option><option value="trae">trae</option><option value="minimax">minimax</option><option value="deveco">deveco</option></select>
+      <select id="mdlSort" class="xs"><option value="">不排序</option><option value="rate_asc">倍率 ↑ 便宜在前</option><option value="rate_desc">倍率 ↓ 贵在前</option><option value="ctx_desc">上下文 ↓</option></select>
+      <input id="mdlQ" placeholder="搜索模型"><button class="xs" id="btnModels">刷新</button></header>
+      <div class="tbl-wrap"><table class="acc"><thead><tr><th>agent</th><th>模型 id</th><th>名称</th><th>倍率</th><th>上下文</th><th>输出</th><th>说明</th></tr></thead><tbody id="mdlBody"></tbody></table></div>
     </div>
   </section>
 
@@ -1192,19 +1195,24 @@ async function loadBalHist(){
 }
 
 async function loadModels(){
-  var d=await api('GET','/panel/api/models');
+  var ag=$('mdlAgent')?$('mdlAgent').value:'';
+  var d=await api('GET','/panel/api/models'+(ag?'?agent='+encodeURIComponent(ag):''));
   var tb=$('mdlBody');
-  if(d.error){tb.innerHTML='<tr><td colspan="6"><div class="empty">'+esc(d.error)+'</div></td></tr>';return;}
+  if(d.error){tb.innerHTML='<tr><td colspan="7"><div class="empty">'+esc(d.error)+'</div></td></tr>';return;}
   lastModels=d.models||[];
   renderModels();
 }
 function renderModels(){
   var q=($('mdlQ').value||'').toLowerCase();
   var ms=lastModels.filter(function(m){if(!q)return true;return (String(m.id)+' '+String(m.name||'')+' '+String(m.description||'')).toLowerCase().indexOf(q)>=0;});
+  var sort=$('mdlSort')?$('mdlSort').value:'';
+  if(sort==='rate_asc')ms=ms.slice().sort(function(a,b){var x=a.rate||0,y=b.rate||0;if(x===0&&y!==0)return 1;if(y===0&&x!==0)return -1;return x-y;});
+  if(sort==='rate_desc')ms=ms.slice().sort(function(a,b){return (b.rate||0)-(a.rate||0);});
+  if(sort==='ctx_desc')ms=ms.slice().sort(function(a,b){return (b.context_window||0)-(a.context_window||0);});
   $('mdlSummary').textContent='共 '+lastModels.length+' 个，显示 '+ms.length;
   var tb=$('mdlBody');
-  if(!ms.length){tb.innerHTML='<tr><td colspan="6"><div class="empty">'+(lastModels.length?'没有匹配':'暂无模型（需要先登录账号）')+'</div></td></tr>';return;}
-  tb.innerHTML=ms.map(function(m){return '<tr><td><span class="tag mute">'+esc(m.agent)+'</span></td><td>'+esc(m.id)+'</td><td>'+esc(m.name||'')+'</td><td class="num">'+(m.context_window||0)+'</td><td class="num">'+(m.max_output||0)+'</td><td class="hint">'+esc(m.description||'')+'</td></tr>';}).join('');
+  if(!ms.length){tb.innerHTML='<tr><td colspan="7"><div class="empty">'+(lastModels.length?'没有匹配':'暂无模型（需要先登录账号）')+'</div></td></tr>';return;}
+  tb.innerHTML=ms.map(function(m){return '<tr><td><span class="tag mute">'+esc(m.agent)+'</span></td><td>'+esc(m.id)+'</td><td>'+esc(m.name||'')+'</td><td class="num">'+(m.rate?Number(m.rate).toFixed(2):'—')+'</td><td class="num">'+(m.context_window||0)+'</td><td class="num">'+(m.max_output||0)+'</td><td class="hint">'+esc(m.description||'')+'</td></tr>';}).join('');
 }
 
 async function loadAccess(){
@@ -1263,6 +1271,8 @@ async function loadLogs(){
 }
 $('btnUsage').onclick=loadUsage;$('btnPkg').onclick=loadPackages;$('btnBh').onclick=loadBalHist;$('btnModels').onclick=loadModels;$('btnLogs').onclick=loadLogs;
 $('mdlQ').oninput=renderModels;
+if($('mdlAgent'))$('mdlAgent').onchange=loadModels;
+if($('mdlSort'))$('mdlSort').onchange=renderModels;
 
 (async function(){
   var h=(location.hash||'#accounts').slice(1);show(V[h]?h:'accounts');

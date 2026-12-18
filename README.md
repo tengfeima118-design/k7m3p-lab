@@ -84,6 +84,18 @@ PackageLister：workbuddy（billing.Accounts 逐包）、trae（EntUsage 权益�
   侧栏 7 项带 SVG 图标、顶栏（明暗切换/刷新/添加账号）、账号池 KPI 6 张 + 域筛选（全部/国内/国际）+ 账号表 + 登录弹层；
   余额趋势页有柱状图 + 逐日明细表；API 接口设置页有 Base URL/鉴权 + 下游 Key 表 + 创建 Key + admin api_key。
 
+## 2026-12-18 晚：双栈监听 + 启动即刷余额 + 模型筛选排序
+
+- **双栈监听**（main.go）：除 `127.0.0.1:<port>` 外再起一个 `[::1]:<port>`（只回环，不监听 0.0.0.0）。
+  原因：华为 DevEco 授权页（`consent-efd4e863.js`）用 `form POST http://localhost:<port>/callback`，
+  Android 上 localhost 先试 ::1 → 只有 v4 监听时页面一直转圈。wb6 `internal/deveco/login.go` 用 `:port` 双栈同理。
+- **启动即查一次余额**（main.go `go core.RefreshBalances(reg)`）：之前 `StartBalanceAutoRefresh` 先 sleep 30 分钟才首震，
+  面板初开无数据要手点。现在启动立刻刷，并写一条日志「余额刷新：N/4 家成功」。
+- **模型页**：`ModelInfo.Rate`（`core.ParseRate` 解析「倍率 0.78 / x0.79 / 0.20x」；无倍率 =0 排最后）；
+  `/panel/api/models?agent=trae` 只查一家；面板加 agent 下拉（全部/四家）+ 排序下拉（倍率↑ / 倍率↓ / 上下文↓），表头加「倍率」列。
+  实测（17879）：20 个模型；选 trae → 全是 trae；rate_asc 开头 0.06,0.06,0.06,0.08…；rate_desc 开头 1.83,1.50,0.98,0.78…
+- 单测：`core.ParseRate`（`internal/core/rate_test.go`）。
+
 ## Trae 登录：固定 17388 本地回调 + 在线探测
 `traectl.StartLoginWithFixedCallback(prod, opt, 17388)`：授权页「认证中」会探 `127.0.0.1:17388`，
 探不到就不发凭据。所以：① 端口固定 17388（不能随机，被占时报错不回退）；② 无凭据参数的请求回 200 + CORS 且不结束会话；

@@ -91,13 +91,41 @@ func main() {
 	core.StartBalanceAutoRefresh(reg, 30*time.Minute)
 	core.SetStatsDir("stats") // cwd 已经是数据根（数据根的上一级就是 config 所在目录）
 
-	ln, err := net.Listen("tcp", *listen)
+	// 监听：IPv4 回环 + IPv6 回环双栈（不绑 0.0.0.0，不暴露局域网）。
+	// 为什么：华为 DevEco 授权页把回调打到 http://localhost:<port>/callback，
+	// Android 上 localhost 会先试 ::1，只有 127.0.0.1 监听时浏览器卡在转圈。
+	// wb6 internal/deveco/login.go 用 ":port" 双栈就是为了这个。
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
+	var lns []net.Listener
+	ln4, err := net.Listen("tcp", *listen)
 	if err != nil {
 		log.Fatalf("listen %s: %v", *listen, err)
 	}
-	log.Printf("k7m3p gateway listening on %s (agents=%d, zones=%d)", *listen, len(reg.All()), len(core.Zones))
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
-	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-		log.Fatal(err)
+	lns = append(lns, ln4)
+	// 从 -listen 里拿端口，再补一个 [::1]:<port>。
+	if _, port, perr := net.SplitHostPort(*listen); perr == nil && port != "" {
+		if ln6, e6 := net.Listen("tcp", "[::1]:"+port); e6 == nil {
+			lns = append(lns, ln6)
+			log.Printf("IPv6 回环监听已开: [::1]:%s", port)
+		} else {
+			log.Printf("IPv6 回环监听失败（不影响 IPv4）: %v", e6)
+		}
 	}
+	log.Printf("k7m3p gateway listening on %s (agents=%d, zones=%d)", *listen, len(reg.All()), len(core.Zones))
+	// 启动即查一次余额（不用用户手点）。
+	go core.RefreshBalances(reg)
+	for i, l := range lns {
+		if i == 0 {
+			go func(l net.Listener) {
+				if err := srv.Serve(l); err != nil && err != http.ErrServerClosed {
+					log.Fatal(err)
+				}
+			}(l)
+			continue
+		}
+		go func(l net.Listener) {
+			_ = srv.Serve(l)
+		}(l)
+	}
+	select {}
 }

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"sort"
 	"time"
@@ -47,6 +48,15 @@ func RefreshBalances(reg *Registry) map[string]any {
 		AppendBalance(a.ID, b)
 		out[a.ID] = map[string]any{"ok": true, "available": b.Available, "unit": b.Unit}
 	}
+	okN := 0
+	for _, v := range out {
+		if m, ok := v.(map[string]any); ok {
+			if okv, _ := m["ok"].(bool); okv {
+				okN++
+			}
+		}
+	}
+	Logf("info", "", fmt.Sprintf("余额刷新：%d/4 家成功", okN))
 	return out
 }
 
