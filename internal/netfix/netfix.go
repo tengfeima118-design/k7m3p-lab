@@ -19,23 +19,86 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
+	"sync"
 	"time"
 )
 
-var publicDNS = []string{"223.5.5.5", "119.29.29.29", "8.8.8.8"}
+// DnsServers 由启动方（Android 壳）注入当前网络的 DNS（来自 ConnectivityManager）。
+// 为什么必需：Android 防火墙只放行 app uid 向「当前网络配置的 DNS」发 53；
+// 写死公网 223.5.5.5/8.8.8.8 会被丢掉 → "write udp …->223.5.5.5:53: operation not permitted"。
+var (
+	mu         sync.RWMutex
+	networkDNS []string
+	publicDNS  = []string{"223.5.5.5", "119.29.29.29", "8.8.8.8"}
+)
+
+// LoadDNSServersFromFile 从文件读系统 DNS（一行一个；Java 壳用 ConnectivityManager 写）。
+func LoadDNSServersFromFile(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var list []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if s := strings.TrimSpace(line); s != "" {
+			list = append(list, s)
+		}
+	}
+	if len(list) == 0 {
+		return false
+	}
+	SetDNSServers(list)
+	return true
+}
+
+// SetDNSServers 注入系统 DNS（"192.168.1.1" / "fe80::1%wlan0" 均可；带 %zone 的会剥掉 zone）。
+func SetDNSServers(servers []string) {
+	var global, linkLocal []string
+	for _, s := range servers {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		s = strings.TrimPrefix(s, "/") // dumpsys 显示带 / 前缀
+		// IPv6 zone（fe80::1%wlan0）保留：link-local 没 zone 不可用；JoinHostPort 会正确括起来
+		host := s
+		if i := strings.Index(host, "%"); i > 0 {
+			host = host[:i]
+		}
+		if strings.HasPrefix(strings.ToLower(host), "fe80:") {
+			linkLocal = append(linkLocal, s) // 链路本地放后面：可能没路由/要多等一轮
+		} else {
+			global = append(global, s)
+		}
+	}
+	out := append(global, linkLocal...)
+	mu.Lock()
+	networkDNS = out
+	mu.Unlock()
+}
+
+func dnsCandidates() []string {
+	mu.RLock()
+	n := append([]string{}, networkDNS...)
+	mu.RUnlock()
+	// 先系统 DNS（唯一被防火墙放行的），再公网备用
+	return append(n, publicDNS...)
+}
 
 func newDialer() *net.Dialer {
 	d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	d.Resolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 		var lastErr error
-		for _, s := range publicDNS {
+		for _, s := range dnsCandidates() {
 			addr := net.JoinHostPort(s, "53")
 			dd := net.Dialer{Timeout: 5 * time.Second}
 			c, err := dd.DialContext(ctx, network, addr)
-			if err == nil {
-				return c, nil
+			if err != nil {
+				lastErr = err
+				continue
 			}
-			lastErr = err
+			return c, nil
 		}
 		if lastErr == nil {
 			lastErr = errors.New("dns: no servers")

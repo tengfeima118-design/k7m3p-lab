@@ -25,6 +25,13 @@ func main() {
 	flag.Parse()
 
 	netfix.Init() // Android: DNS + 系统证书池修复
+	// 系统 DNS：Go 拿不到 ConnectivityManager，Java 壳会把当前网络 DNS 写到 data/dns.txt；
+	// Android 防火墙只放行 app → 当前网络 DNS 的 53，写死公网 DNS 会被拦（operation not permitted）。
+	if p := filepath.Join(filepath.Dir(*cfgPath), "dns.txt"); netfix.LoadDNSServersFromFile(p) {
+		log.Printf("已载入系统 DNS: %s", p)
+	} else {
+		log.Printf("未找到 %s，DNS 仅用公网候选（可能被 Android 防火墙拦）", p)
+	}
 
 	// 数据根 = 配置文件所在目录（Android 上 exe 在 APK 的 lib 目录不可写）。
 	if dir := filepath.Dir(*cfgPath); dir != "" && dir != "." {

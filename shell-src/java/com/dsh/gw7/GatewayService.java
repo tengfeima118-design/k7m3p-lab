@@ -5,6 +5,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Handler;
@@ -97,6 +101,32 @@ public class GatewayService extends Service {
                     fw.write("{\n  \"listen\": \"127.0.0.1:17864\"\n}\n");
                 } catch (Exception ignored) {}
             }
+
+            // 当前网络 DNS 写到 data/dns.txt——Android 防火墙只放行 app → 系统 DNS 的 53，
+            // Go 拿不到 ConnectivityManager，只能由本服务写文件供 libhub 读取。
+            try {
+                StringBuilder sb = new StringBuilder();
+                ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    Network n = cm.getActiveNetwork();
+                    if (n != null) {
+                        LinkProperties lp = cm.getLinkProperties(n);
+                        if (lp != null) {
+                            for (java.net.InetAddress a : lp.getDnsServers()) {
+                                if (a != null && a.getHostAddress() != null) sb.append(a.getHostAddress()).append("\n");
+                            }
+                        }
+                    }
+                }
+                if (sb.length() > 0) {
+                    try (java.io.FileWriter fw = new java.io.FileWriter(new File(dataDir, "dns.txt"))) {
+                        fw.write(sb.toString());
+                    }
+                    Log.i(TAG, "wrote dns.txt: " + sb.toString().trim().replace("\n", ","));
+                } else {
+                    Log.w(TAG, "no dns servers from ConnectivityManager");
+                }
+            } catch (Exception e) { Log.e(TAG, "write dns.txt failed", e); }
 
             String bin = new File(getApplicationInfo().nativeLibraryDir, "libhub.so").getAbsolutePath();
             File binFile = new File(bin);

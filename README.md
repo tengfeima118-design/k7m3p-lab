@@ -96,6 +96,18 @@ PackageLister：workbuddy（billing.Accounts 逐包）、trae（EntUsage 权益�
   实测（17879）：20 个模型；选 trae → 全是 trae；rate_asc 开头 0.06,0.06,0.06,0.08…；rate_desc 开头 1.83,1.50,0.98,0.78…
 - 单测：`core.ParseRate`（`internal/core/rate_test.go`）。
 
+## 系统 DNS 注入（2026-12-18 晚，修 operation not permitted）
+
+真机报错：`dial tcp: lookup cn.devecostudio.huawei.com on [::1]:53 … write udp 192.168.1.4->223.5.5.5:53: operation not permitted`。
+根因：Android 防火墙只放行 app uid 向**当前网络的 DNS** 发 53；我们 netfix 写死公网 223.5.5.5/119.29.29.29/8.8.8.8，被拦。
+（shell uid 2000 不受限，所以探针能通；app uid 10422 受限。）
+
+修法：
+- `GatewayService.java`：启动时用 `ConnectivityManager.getLinkProperties(getActiveNetwork()).getDnsServers()` 写 `data/dns.txt`（一行一个）。
+- `main.go`：`netfix.LoadDNSServersFromFile(<datadir>/dns.txt)`，日志打「已载入系统 DNS」。
+- `netfix.SetDNSServers`：非 link-local 排前（192.168.1.1），`fe80::1%wlan0` 这类带 zone 的排后（保留 %zone）；公网候选仍作尾部备用。
+- 单测 `internal/netfix/netfix_test.go`（顺序/文件读取）。
+
 ## Trae 登录：固定 17388 本地回调 + 在线探测
 `traectl.StartLoginWithFixedCallback(prod, opt, 17388)`：授权页「认证中」会探 `127.0.0.1:17388`，
 探不到就不发凭据。所以：① 端口固定 17388（不能随机，被占时报错不回退）；② 无凭据参数的请求回 200 + CORS 且不结束会话；
