@@ -223,6 +223,19 @@ func RegisterUnifiedRoutes(mux *http.ServeMux, reg *Registry) {
 	mux.HandleFunc("GET /panel/api/logs", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "logs": RecentLogs(200)})
 	})
+
+	// token 保活：读状态（上次保活时间/结果 + 排程小时）。
+	mux.HandleFunc("GET /panel/api/keepalive", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, KeepaliveStatus())
+	})
+
+	// token 保活：手动触发一次全量刷新（照 wb6 的 POST /panel/api/keepalive_all）。
+	mux.HandleFunc("POST /panel/api/keepalive_all", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+		defer cancel()
+		res := RefreshAllTokens(ctx, reg)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true, "result": res})
+	})
 }
 
 // 下游 Key 管理 + API 接入信息（照 wb2api internal/panel/access.go 的路由）。

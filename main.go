@@ -88,12 +88,18 @@ func main() {
 	// 模块挂载点：以后每个 agent 的四个功能各 Register 实现：
 	//   agent.SetLogin(x) / SetCheckin(x) / SetRelay(x) / SetQuota(x)
 
+	started := time.Now()
 	mux := http.NewServeMux()
-	core.RegisterGatewayRoutes(mux, reg, time.Now())
+	core.RegisterGatewayRoutes(mux, reg, started)
 	core.RegisterAgentRoutes(mux, reg)
 	core.RegisterV1Routes(mux, reg)
 	core.RegisterUnifiedRoutes(mux, reg)
 	core.RegisterAccessRoutes(mux)
+	// MCP 端点（/mcp，streamable-http + JSON-RPC）。Operit2 连进来查状态/日志/余额。
+	core.RegisterMCPRoutes(mux, reg, started)
+	// token 保活排程（照 wb6 keepalive：默认每天 22 点刷新全部账号 token）。
+	core.LoadKeepaliveConfigFromFile(*cfgPath)
+	core.StartKeepaliveScheduler(reg)
 	core.DKeys.SetDKeysPath(filepath.Join("data", "dkeys.json"))
 	core.StartBalanceAutoRefresh(reg, 30*time.Minute)
 	core.SetStatsDir("stats") // cwd 已经是数据根（数据根的上一级就是 config 所在目录）
