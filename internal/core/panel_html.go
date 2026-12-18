@@ -1039,12 +1039,23 @@ function show(v){
   if(v==='access')loadAccess();
   if(v==='logs')loadLogs();
 }
-document.querySelectorAll('.nav a').forEach(function(a){a.onclick=function(e){e.preventDefault();location.hash='#'+a.dataset.view;show(a.dataset.view);};});
+function closeNavDrawer(){document.body.classList.remove('nav-open');}
+document.querySelectorAll('.nav a').forEach(function(a){a.onclick=function(e){e.preventDefault();location.hash='#'+a.dataset.view;show(a.dataset.view);closeNavDrawer();};});
 $('btnTheme').onclick=function(){var h=document.documentElement;h.setAttribute('data-theme',h.getAttribute('data-theme')==='dark'?'light':'dark');};
 $('btnRefresh').onclick=function(){show((location.hash||'#accounts').slice(1));};
 $('btnAdd').onclick=function(){$('loginBox').hidden=false;};
 $('btnCloseLogin').onclick=function(){$('loginBox').hidden=true;};
-$('navToggle').onclick=function(){document.body.classList.toggle('nav-open');};
+$('navToggle').onclick=function(e){e.stopPropagation();document.body.classList.toggle('nav-open');};
+// 点内容区（遮罩/其他位置）关闭抽屉：navToggle 在 .main 内必须先 stopPropagation（上面已做）。
+(function(){
+  var main=document.querySelector('.main');
+  if(!main)return;
+  main.addEventListener('click',function(e){
+    if(!document.body.classList.contains('nav-open'))return;
+    if(e.target.closest('.nav')||e.target.closest('#navToggle'))return;
+    closeNavDrawer();
+  });
+})();
 
 document.querySelectorAll('#accRealmTabs button').forEach(function(b){b.onclick=function(){accRealmFilter=b.dataset.realm;renderAccounts(lastAccounts);};});
 
