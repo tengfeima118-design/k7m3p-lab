@@ -56,7 +56,18 @@ func signinTZ() string {
 }
 
 // cloudDo 用指定登录态发一次 minimax-cloud 请求。
+//
+// 【已修】原来只发裸 Authorization: Bearer，导致：today_status=2(Claimable) 被当成未领、
+// claim 回 claim_result=1 但余额 0。照 SigninHub 的协议必须带签名头：
+// x-timestamp / x-signature / yy + 22 个 query 参数（见 sign.go）。
+// 现在全部走 cloudSigned。
 func (c *Client) cloudDo(ctx context.Context, cred Credentials, method, path string, body []byte) (int, []byte, error) {
+	fullPath := cloudSuffix + path
+	return c.cloudSigned(ctx, cred, cred.UserID, method, fullPath, string(body))
+}
+
+// cloudLegacy 旧的裸 Bearer 版本（只留作排查/对照，不要在生产路径用）。
+func (c *Client) cloudLegacy(ctx context.Context, cred Credentials, method, path string, body []byte) (int, []byte, error) {
 	var rdr io.Reader
 	if len(body) > 0 {
 		rdr = bytes.NewReader(body)
@@ -110,9 +121,20 @@ func checkBase(raw []byte) error {
 type SigninDay struct {
 	DayNo  int     `json:"day_no"`
 	Points float64 `json:"points"`
-	Status int     `json:"status"` // 3=已领；1=未领
-	Today  bool    `json:"is_today"`
+	// Status 上游真实枚举（SigninHub sh_minimax.py 注）：
+	// 1=Upcoming 2=Claimable 3=Claimed 4=Disabled。
+	// 旧代码只写了 1=未领/3=已领，实测 today_status=2（可领）因此被当成未领。
+	Status int  `json:"status"`
+	Today  bool `json:"is_today"`
 }
+
+// 签到日状态枚举（上游）。
+const (
+	signinUpcoming  = 1
+	signinClaimable = 2
+	signinClaimed   = 3
+	signinDisabled  = 4
+)
 
 // SigninStatus 签到面板。
 type SigninStatus struct {
@@ -146,7 +168,7 @@ func (c *Client) QuerySignin(ctx context.Context, cred Credentials) (*SigninStat
 		if out.Days[i].Today {
 			d := out.Days[i]
 			out.Today = &d
-			out.Claimed = d.Status == 3
+			out.Claimed = d.Status == signinClaimed
 		}
 	}
 	return out, nil

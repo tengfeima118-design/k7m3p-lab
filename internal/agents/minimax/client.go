@@ -44,6 +44,8 @@ type Credentials struct {
 	RefreshToken string    `json:"-"`
 	ExpiresAt    time.Time `json:"-"`
 	Source       string    `json:"-"`
+	// UserID 用于 minimax-cloud 签名（SigninHub 的 fingerprintSeed 优先用它）。
+	UserID string `json:"-"`
 }
 
 // Expired 判断 access token 是否已过期（留 60s 冗余）。

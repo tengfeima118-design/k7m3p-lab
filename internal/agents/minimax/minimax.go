@@ -116,7 +116,7 @@ func (m *Module) pick(region string) *account {
 }
 
 func credsOfAcc(a *account) Credentials {
-	c := Credentials{AccessToken: a.AccessToken, RefreshToken: a.RefreshToken}
+	c := Credentials{AccessToken: a.AccessToken, RefreshToken: a.RefreshToken, UserID: a.UserID}
 	if a.ExpiresAtMs > 0 {
 		c.ExpiresAt = time.UnixMilli(a.ExpiresAtMs)
 	}
