@@ -344,24 +344,46 @@ func (m *Module) HandleCallback(q url.Values) (bool, string) {
 // ===== 签到 =====
 
 func (m *Module) Checkin(ctx context.Context) (core.CheckinResult, error) {
-	acc := m.pick("")
-	if acc == nil {
+	accs := m.accounts("")
+	if len(accs) == 0 {
 		return core.CheckinResult{Status: core.CheckinFailed, Message: "trae 没有账号（请先登录）", At: time.Now()}, nil
 	}
-	claimed, st, err := acc.store.CheckinAndReport(ctx)
-	if err != nil {
-		return core.CheckinResult{}, err
+	items, _ := m.CheckinAll(ctx)
+	var okN, alreadyN, noTaskN, failN int
+	var msgs []string
+	for _, it := range items {
+		switch it["status"] {
+		case core.CheckinOK:
+			okN++
+		case core.CheckinAlready:
+			alreadyN++
+		case core.CheckinNoTask:
+			noTaskN++
+		default:
+			failN++
+		}
+		if s, _ := it["message"].(string); s != "" {
+			msgs = append(msgs, fmt.Sprintf("%v: %s", it["uid"], s))
+		} else if s, _ := it["error"].(string); s != "" {
+			msgs = append(msgs, fmt.Sprintf("%v: %s", it["uid"], s))
+		}
 	}
+	res := core.CheckinResult{At: time.Now()}
 	switch {
-	case st == nil:
-		return core.CheckinResult{Status: core.CheckinFailed, Message: "无签到状态", At: time.Now()}, nil
-	case !st.Enable:
-		return core.CheckinResult{Status: core.CheckinNoTask, Message: "该账号/区域未开放签到（国际版无签到）", At: time.Now()}, nil
-	case claimed:
-		return core.CheckinResult{Status: core.CheckinOK, Message: fmt.Sprintf("签到成功 +%d 积分", st.Credits), At: time.Now()}, nil
+	case okN > 0:
+		res.Status = core.CheckinOK
+	case alreadyN > 0:
+		res.Status = core.CheckinAlready
+	case noTaskN > 0:
+		res.Status = core.CheckinNoTask
 	default:
-		return core.CheckinResult{Status: core.CheckinAlready, Message: "今日已签到", At: time.Now()}, nil
+		res.Status = core.CheckinFailed
 	}
+	res.Message = fmt.Sprintf("成功 %d / 已签 %d / 无签到 %d / 失败 %d", okN, alreadyN, noTaskN, failN)
+	if len(msgs) > 0 {
+		res.Message += "；" + strings.Join(msgs, "；")
+	}
+	return res, nil
 }
 
 // ===== 查询模型余额 =====

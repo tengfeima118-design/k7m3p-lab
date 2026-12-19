@@ -278,32 +278,48 @@ func (m *Module) addAccount(ctx context.Context, cl *Client, tok *DeviceAuthResu
 // ===== 签到 =====
 
 func (m *Module) Checkin(ctx context.Context) (core.CheckinResult, error) {
-	acc := m.pick("")
-	if acc == nil {
+	items, err := m.CheckinAll(ctx)
+	if err != nil {
+		return core.CheckinResult{}, err
+	}
+	if len(items) == 0 {
 		return core.CheckinResult{Status: core.CheckinFailed, Message: "minimax 没有账号（请先登录）", At: time.Now()}, nil
 	}
-	_ = m.ensureFresh(ctx, acc)
-	cl := m.clientFor(acc)
-	cred := credsOfAcc(acc)
-	st, err := cl.QuerySignin(ctx, cred)
-	if err != nil {
-		return core.CheckinResult{}, err
+	var okN, alreadyN, noTaskN, failN int
+	var msgs []string
+	for _, it := range items {
+		switch it["status"] {
+		case core.CheckinOK:
+			okN++
+		case core.CheckinAlready:
+			alreadyN++
+		case core.CheckinNoTask:
+			noTaskN++
+		default:
+			failN++
+		}
+		if s, _ := it["message"].(string); s != "" {
+			msgs = append(msgs, fmt.Sprintf("%v: %s", it["uid"], s))
+		} else if s, _ := it["error"].(string); s != "" {
+			msgs = append(msgs, fmt.Sprintf("%v: %s", it["uid"], s))
+		}
 	}
-	if st.Claimed {
-		return core.CheckinResult{Status: core.CheckinAlready, Message: "今日已签到", At: time.Now()}, nil
-	}
-	res, err := cl.ClaimSignin(ctx, cred)
-	if err != nil {
-		return core.CheckinResult{}, err
-	}
-	switch res.Phase {
-	case "claimed":
-		return core.CheckinResult{Status: core.CheckinOK, Message: res.Msg, At: time.Now()}, nil
-	case "already":
-		return core.CheckinResult{Status: core.CheckinAlready, Message: res.Msg, At: time.Now()}, nil
+	res := core.CheckinResult{At: time.Now()}
+	switch {
+	case okN > 0:
+		res.Status = core.CheckinOK
+	case alreadyN > 0:
+		res.Status = core.CheckinAlready
+	case noTaskN > 0:
+		res.Status = core.CheckinNoTask
 	default:
-		return core.CheckinResult{Status: core.CheckinFailed, Message: res.Msg, At: time.Now()}, nil
+		res.Status = core.CheckinFailed
 	}
+	res.Message = fmt.Sprintf("成功 %d / 已签 %d / 无签到 %d / 失败 %d", okN, alreadyN, noTaskN, failN)
+	if len(msgs) > 0 {
+		res.Message += "；" + strings.Join(msgs, "；")
+	}
+	return res, nil
 }
 
 // ===== 查询模型余额 =====

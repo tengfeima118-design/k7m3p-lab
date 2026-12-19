@@ -100,6 +100,10 @@ func main() {
 	// token 保活排程（照 wb6 keepalive：默认每天 22 点刷新全部账号 token）。
 	core.LoadKeepaliveConfigFromFile(*cfgPath)
 	core.StartKeepaliveScheduler(reg)
+	// 每日签到巡检（照 wb2api scheduler：默认 9/21 点 + 启动补跑 + 按天记账不重复签）。
+	core.LoadCheckinConfigFromFile(*cfgPath)
+	core.SetCheckinStampFile(filepath.Join("stamps", "checkin.json"))
+	core.StartCheckinScheduler(reg)
 	core.DKeys.SetDKeysPath(filepath.Join("data", "dkeys.json"))
 	core.StartBalanceAutoRefresh(reg, 30*time.Minute)
 	core.SetStatsDir("stats") // cwd 已经是数据根（数据根的上一级就是 config 所在目录）

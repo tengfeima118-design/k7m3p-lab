@@ -136,6 +136,13 @@ func mcpTools() []map[string]any {
 		}},
 		{"name": "diag", "description": "诊断总览：把 status/accounts/balances/limits/最近日志一次打包，用于排障", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
 		{"name": "refresh_balances", "description": "立即刷新四家余额并落快照（唯一会写状态的动作，仅本机查询，不触达签到）", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
+		{"name": "checkin_status", "description": "只读查签到状态：每家今天是否已签（trae/minimax/workbuddy 走上游只读状态接口；deveco 无签到）", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
+		{"name": "checkin", "description": "执行今日签到（每家调一次；今天已签到成功的 agent 自动跳过）。可选 agent 只签一家", "inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"agent": map[string]any{"type": "string", "description": "只签这一家（trae/minimax/workbuddy/deveco）；不传=全部"},
+			},
+		}},
 	}
 }
 
@@ -172,6 +179,27 @@ func (m *MCP) callTool(name string, args json.RawMessage) (string, bool) {
 		}), false
 	case "refresh_balances":
 		return jsonText(map[string]any{"ok": true, "result": RefreshBalances(m.reg)}), false
+	case "checkin_status":
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		return jsonText(map[string]any{"ok": true, "agents": CheckinStatusInfo(ctx, m.reg)}), false
+	case "checkin":
+		var a struct {
+			Agent string `json:"agent"`
+		}
+		_ = json.Unmarshal(args, &a)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		if a.Agent != "" {
+			ag, ok := m.reg.Get(a.Agent)
+			if !ok {
+				return "unknown agent: " + a.Agent, true
+			}
+			sub := NewRegistry()
+			sub.Register(ag)
+			return jsonText(map[string]any{"ok": true, "result": RunCheckinNow(ctx, sub)}), false
+		}
+		return jsonText(map[string]any{"ok": true, "result": RunCheckinNow(ctx, m.reg)}), false
 	default:
 		return "unknown tool: " + name, true
 	}
