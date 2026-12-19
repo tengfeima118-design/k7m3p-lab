@@ -4,6 +4,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -80,6 +81,10 @@ type Balance struct {
 type Message struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	// 以下字段用于 tools 场景的原样透传（OpenAI 客户端会带 tool_calls / tool_call_id）。
+	ToolCalls  json.RawMessage `json:"tool_calls,omitempty"`
+	ToolCallID string          `json:"tool_call_id,omitempty"`
+	Name       string          `json:"name,omitempty"`
 }
 
 // ChatRequest 反代请求（OpenAI 兼容）。
@@ -87,6 +92,40 @@ type ChatRequest struct {
 	Model    string    `json:"model"`
 	Messages []Message `json:"messages"`
 	Stream   bool      `json:"stream"`
+
+	// 以下为 OpenAI 请求里会带、且各家上游能用的参数（原样透传，不丢）。
+	Tools       json.RawMessage `json:"tools,omitempty"`
+	ToolChoice  json.RawMessage `json:"tool_choice,omitempty"`
+	MaxTokens   int             `json:"max_tokens,omitempty"`
+	Temperature *float64        `json:"temperature,omitempty"`
+	TopP        *float64        `json:"top_p,omitempty"`
+	Stop        json.RawMessage `json:"stop,omitempty"`
+
+	// Raw 原始请求体（给需要自己解析的模块用，如 minimax 的 Anthropic 转换）。
+	Raw json.RawMessage `json:"-"`
+}
+
+// Chunk 一次流式增量（OpenAI delta 语义）。
+type Chunk struct {
+	Content      string
+	Reasoning    string
+	ToolCalls    []ToolCallChunk
+	FinishReason string
+	Usage        *Usage
+}
+
+// ToolCallChunk 流式里的工具调用增量。
+type ToolCallChunk struct {
+	Index int    `json:"index"`
+	ID    string `json:"id,omitempty"`
+	Type  string `json:"type,omitempty"`
+	Name  string `json:"name,omitempty"`
+	Args  string `json:"args,omitempty"`
+}
+
+// Streamer 可选能力：逐 token 流式对话（挂 Relayer 之外，不改现有 4 个接口）。
+type Streamer interface {
+	ChatStream(ctx context.Context, req ChatRequest, emit func(Chunk) error) error
 }
 
 // Usage token 用量。

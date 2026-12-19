@@ -3,7 +3,9 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -25,13 +27,21 @@ func reqToken(r *http.Request) string {
 	return a
 }
 
-// bearerOK 鉴权：api_key 为空 = 不鉴权；非空则接受 admin api_key 或启用的下游 Key（sk-dk-…）。
+// bearerOK 鉴权。
+//
+// 规则（修过）：api_key 为空时**不是无条件放行** —— 请求带了 key 就按下游 Key 校验
+// （错 key → 401），没带 key 才放行（本机 127.0.0.1 免鉴权的老语义）。
+// 之前写的是 `if key == "" { return true }`，实测把无效 sk-dk-INVALID 也放成 200。
 func bearerOK(r *http.Request) bool {
 	key := Cfg().APIKey
+	tok := reqToken(r)
 	if key == "" {
-		return true
+		if tok == "" {
+			return true // 本机、无 key → 免鉴权
+		}
+		return DKeys.Verify(tok) != nil // 带了 key 就必须是有效下游 Key
 	}
-	return VerifyDKeyOrAdmin(key, reqToken(r))
+	return VerifyDKeyOrAdmin(key, tok)
 }
 
 // dkeyOf 若请求用的是下游 Key 则返回它（用于记账）。
@@ -43,6 +53,19 @@ func writeOpenAIError(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]any{
 		"error": map[string]any{"message": msg, "type": "gateway_error", "code": code},
 	})
+}
+
+// relayStreamer 取 agent 身上的 Streamer（可选能力：四个槽任一实现了就算）。
+func relayStreamer(a *Agent) (Streamer, bool) {
+	for _, slot := range []any{a.Relay(), a.Login(), a.Checkin(), a.Quota()} {
+		if slot == nil {
+			continue
+		}
+		if st, ok := slot.(Streamer); ok {
+			return st, true
+		}
+	}
+	return nil, false
 }
 
 // RegisterV1Routes 注册 /v1 统一入口。
@@ -85,12 +108,24 @@ func RegisterV1Routes(mux *http.ServeMux, reg *Registry) {
 			writeOpenAIError(w, http.StatusUnauthorized, "invalid api key")
 			return
 		}
-		var req struct {
-			Model    string    `json:"model"`
-			Messages []Message `json:"messages"`
-			Stream   bool      `json:"stream"`
+		// 请求体先读原样（Raw 给需要自己解析的模块，如 minimax 的 Anthropic 转换）
+		bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
+		if err != nil {
+			writeOpenAIError(w, http.StatusBadRequest, "read body failed")
+			return
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var req struct {
+			Model       string          `json:"model"`
+			Messages    []Message       `json:"messages"`
+			Stream      bool            `json:"stream"`
+			Tools       json.RawMessage `json:"tools"`
+			ToolChoice  json.RawMessage `json:"tool_choice"`
+			MaxTokens   int             `json:"max_tokens"`
+			Temperature *float64        `json:"temperature"`
+			TopP        *float64        `json:"top_p"`
+			Stop        json.RawMessage `json:"stop"`
+		}
+		if err := json.Unmarshal(bodyBytes, &req); err != nil {
 			writeOpenAIError(w, http.StatusBadRequest, "invalid json")
 			return
 		}
@@ -109,9 +144,37 @@ func RegisterV1Routes(mux *http.ServeMux, reg *Registry) {
 			writeOpenAIError(w, http.StatusTooManyRequests, "下游 Key 额度已用尽")
 			return
 		}
+		// 统一请求结构（四家共用；tools 等字段原样透传）
+		creq := ChatRequest{
+			Model: model, Messages: req.Messages, Stream: req.Stream,
+			Tools: req.Tools, ToolChoice: req.ToolChoice, MaxTokens: req.MaxTokens,
+			Temperature: req.Temperature, TopP: req.TopP, Stop: req.Stop,
+			Raw: bodyBytes,
+		}
+
+		// === 流式分支：agent 实现了 Streamer 就走逐 token SSE ===
+		if req.Stream {
+			if st, ok := relayStreamer(a); ok {
+				ctx, cancel := context.WithTimeout(r.Context(), 600*time.Second)
+				defer cancel()
+				okStream, errMsg := handleStream(w, ctx, a, model, creq, st)
+				if okStream {
+					Stats.Record(a.ID, "v1_chat", Usage{}, nil)
+					if dk != nil {
+						DKeys.Record(dk, 0)
+					}
+				} else {
+					Stats.Record(a.ID, "v1_chat", Usage{}, errors.New(errMsg))
+					Limits.NoteError(a.ID, model, errors.New(errMsg))
+				}
+				return
+			}
+			// 没有 Streamer → 落到下面聚合后一次性返回（客户端会拿到 JSON，不理想但不会崩）
+		}
+
 		ctx, cancel := context.WithTimeout(r.Context(), 300*time.Second)
 		defer cancel()
-		resp, err := rel.Chat(ctx, ChatRequest{Model: model, Messages: req.Messages, Stream: false})
+		resp, err := rel.Chat(ctx, creq)
 		if err != nil {
 			Stats.Record(a.ID, "v1_chat", Usage{}, err)
 			Limits.NoteError(a.ID, model, err)
