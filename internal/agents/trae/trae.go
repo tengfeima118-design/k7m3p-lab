@@ -453,6 +453,7 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 			}
 		}
 		if len(entries) > 0 {
+			core.Logf("info", "trae", fmt.Sprintf("模型目录：动态 %d 个（来源 %s）", len(entries), traectl.ModelListSource()))
 			out := make([]core.ModelInfo, 0, len(entries))
 			for _, e := range entries {
 				mi := core.ModelInfo{ID: e.ID, Name: firstNonEmpty(e.Display, e.ID)}

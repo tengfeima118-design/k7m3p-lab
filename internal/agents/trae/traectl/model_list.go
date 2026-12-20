@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -17,18 +18,24 @@ import (
 // MiniMax-M4/M4-Highspeed、Kimi-K3.1-Pro、Step-5-Preview、Qwen4-Max 等，
 // 硬编码表里都没有，反而留着官方已下线的 Doubao-Seed-2.1-Pro、glm-5.2 等）。
 //
-// 协议事实（对照第三方独立实现 shuishuipingan/trae2api-hub 的 trae_client.py）：
-//   - 端点：POST {core}/api/ide/v1/model_list
-//   - **请求体必须是 {"type":"chat"}**。空对象 {} 会被上游拒绝：
-//     HTTP 400 {"code":4001,"message":"...the param is invalid..."}（实测日志）
-//   - 响应：{"model_configs":[{name, display_name, context_window_size,
-//     consumption_rate 在 features 里, status, selectable, ...}]}
-//   - INTL：该接口返回 403 "no schema found"，官方国际版没有再分派这个端点，
-//     此时直接跳过（返回 nil），由调用方回退本地目录。
+// 两条端点，按权威度排序（对照 shuishuipingan/trae2api-hub trae_client.py）：
+//
+//  1. 主：GET {core}/api/remote/v1/models?functions=chat_v3,builder_v3,builder
+//     官方 UI 真正用的目录，带 display_name / context_window_size /
+//     context_window_tokens / features.consumption_rate.data.rate / status /
+//     selectable。响应：
+//       {"code":0,"data":{"list":[{"function":"chat_v3","models":[{...}]}]}}
+//  2. 兜底：POST {core}/api/ide/v1/model_list，体 {"type":"chat"}
+//     实测（v7.11 装机）只回 5 个老模型（seed_m8 / deepseek-R1 / deepseek-V3
+//     ...）且无窗口/倍率，不能当唯一来源。
+//     （空对象 {} 会被拒：HTTP 400 {"code":4001,"message":"...the param is invalid..."}）
+//
+// INTL：model_list 返回 403 "no schema found"（trae2api-hub 注释），
+// 所以国际版只走主接口（域名 core-normal.traeapi.us / core-normal.trae.ai）。
 //
 // core = https://trae-api-cn.mchost.guru（CN） / https://core-normal.traeapi.us（INTL）
 
-// ModelListEntry 是 model_list 返回的一个模型条目（官方字段的子集）。
+// ModelListEntry 是目录返回的一个模型条目（官方字段的子集）。
 type ModelListEntry struct {
 	ID            string
 	Display       string
@@ -37,27 +44,50 @@ type ModelListEntry struct {
 	Enabled       bool
 }
 
-// FetchModelList 拉官方模型目录。
-//
-// 返回值：成功返回条目列表；国际版（该端点不可用）返回 (nil, nil)；
-// 其它失败返回 error。
+// modelListFns 是远端目录请求的分组（与官方 UI 的 chat 面一致，
+// 见 trae2api-hub trae_client.py 的 REMOTE_MODEL_FUNCTIONS）。
+var modelListFns = []string{"chat_v3", "builder_v3", "builder"}
+
+// FetchModelList 拉官方模型目录：先主接口（remote models），失败再用 model_list 兜底。
 func (s *Store) FetchModelList(ctx context.Context) ([]ModelListEntry, error) {
-	cred, machineID, deviceID := s.Snapshot()
+	cred, _, _ := s.Snapshot()
 	if cred.Token == "" {
 		return nil, fmt.Errorf("traectl: 无 access token，无法拉模型列表")
 	}
-	// 国际版：/api/ide/v1/model_list 返回 403 "no schema found"（trae2api-hub 实测）。
-	// 直接跳过，不记错误，由调用方回退本地目录。
+	entries, err := s.fetchRemoteModels(ctx)
+	if err == nil && len(entries) > 0 {
+		modelListSource = "remote/v1/models"
+		return entries, nil
+	}
+	remoteErr := err
 	if s.Product.Edition == EditionIntl {
+		// 国际版 model_list 403 no schema found，不再打它。
+		if remoteErr != nil {
+			return nil, fmt.Errorf("traectl: remote models 拉取失败（国际版无 model_list 兜底）: %w", remoteErr)
+		}
 		return nil, nil
 	}
-	host := s.modelListBase()
-	body := []byte(`{"type":"chat"}`)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, host+"/api/ide/v1/model_list", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
+	entries2, err2 := s.fetchModelListLegacy(ctx)
+	if err2 == nil && len(entries2) > 0 {
+		modelListSource = "ide/v1/model_list"
+		return entries2, nil
 	}
-	h := map[string]string{
+	if remoteErr != nil && err2 != nil {
+		return nil, fmt.Errorf("traectl: remote models 失败(%v)；model_list 也失败(%v)", remoteErr, err2)
+	}
+	if remoteErr != nil {
+		return nil, fmt.Errorf("traectl: remote models 失败: %w", remoteErr)
+	}
+	return nil, err2
+}
+
+// modelListHeaders 构造 IDE 数据面请求头（remote models 与 model_list 共用）。
+func (s *Store) modelListHeaders(cred Credentials, machineID, deviceID string) map[string]string {
+	ua := "Trae CN/3.4.3"
+	if s.Product.Edition == EditionIntl {
+		ua = "Trae/3.6.2"
+	}
+	return map[string]string{
 		"X-App-Id":           chatAppID,
 		"x-plugin-channel":   "icube-ai",
 		"x-ide-version-code": "20260212",
@@ -65,23 +95,145 @@ func (s *Store) FetchModelList(ctx context.Context) ([]ModelListEntry, error) {
 		"Authorization":      "Cloud-IDE-JWT " + cred.Token,
 		"Content-Type":       "application/json",
 		"Accept":             "application/json",
-		"User-Agent":         "Trae CN/3.4.3",
+		"User-Agent":         ua,
 		"X-Device-Id":        deviceID,
 		"X-Machine-Id":       machineID,
 		"X-Request-Id":       newUUID(),
 	}
-	for k, v := range h {
+}
+
+// remoteOrigins 返回主接口可选 host（INTL 多核心域名兜底，CN 单域名）。
+func (s *Store) remoteOrigins() []string {
+	if s.Product.Edition == EditionIntl {
+		return []string{"https://core-normal.traeapi.us", "https://core-normal.trae.ai"}
+	}
+	return []string{DefaultChatBase}
+}
+
+// fetchRemoteModels 走官方 UI 目录接口 GET {core}/api/remote/v1/models。
+func (s *Store) fetchRemoteModels(ctx context.Context) ([]ModelListEntry, error) {
+	cred, machineID, deviceID := s.Snapshot()
+	q := url.Values{}
+	q.Set("functions", joinComma(modelListFns))
+	cl := s.httpClient()
+	var lastErr error
+	for _, origin := range s.remoteOrigins() {
+		u := origin + "/api/remote/v1/models?" + q.Encode()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		for k, v := range s.modelListHeaders(cred, machineID, deviceID) {
+			req.Header.Set(k, v)
+		}
+		resp, err := cl.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+			lastErr = fmt.Errorf("remote models HTTP %d", resp.StatusCode)
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("remote models HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))
+			continue
+		}
+		entries, perr := parseRemoteModels(raw)
+		if perr != nil {
+			lastErr = perr
+			continue
+		}
+		return entries, nil
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("remote models 无可用 host")
+	}
+	return nil, lastErr
+}
+
+// parseRemoteModels 解析 {"code":0,"data":{"list":[{"function":..,"models":[...]}]}}。
+//
+// 口径照 trae_client.py _parse_remote_models / trae_catalog.py normalize_model：
+// 按 modelListFns 顺序合并分组，同名模型先出现的分组优先。
+func parseRemoteModels(raw []byte) ([]ModelListEntry, error) {
+	var doc struct {
+		Code *int `json:"code"`
+		Data *struct {
+			List []struct {
+				Function string           `json:"function"`
+				Models   []map[string]any `json:"models"`
+			} `json:"list"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("解析 remote models: %w（响应：%s）", err, truncate(string(raw), 200))
+	}
+	if doc.Code != nil && *doc.Code != 0 {
+		return nil, fmt.Errorf("remote models code=%d（响应：%s）", *doc.Code, truncate(string(raw), 200))
+	}
+	if doc.Data == nil || len(doc.Data.List) == 0 {
+		return nil, fmt.Errorf("remote models 返回空（响应：%s）", truncate(string(raw), 200))
+	}
+	byFn := map[string][]map[string]any{}
+	for _, g := range doc.Data.List {
+		if _, dup := byFn[g.Function]; dup {
+			continue
+		}
+		byFn[g.Function] = g.Models
+	}
+	var entries []ModelListEntry
+	seen := map[string]bool{}
+	for _, fn := range modelListFns {
+		for _, m := range byFn[fn] {
+			e, ok := parseModelListEntry(m)
+			if !ok || seen[e.ID] {
+				continue
+			}
+			seen[e.ID] = true
+			entries = append(entries, e)
+		}
+	}
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("remote models 没有可解析条目（响应：%s）", truncate(string(raw), 200))
+	}
+	return entries, nil
+}
+
+func joinComma(xs []string) string {
+	out := ""
+	for i, x := range xs {
+		if i > 0 {
+			out += ","
+		}
+		out += x
+	}
+	return out
+}
+
+// fetchModelListLegacy 兜底：POST {core}/api/ide/v1/model_list 体 {"type":"chat"}。
+func (s *Store) fetchModelListLegacy(ctx context.Context) ([]ModelListEntry, error) {
+	cred, machineID, deviceID := s.Snapshot()
+	host := DefaultChatBase
+	body := []byte(`{"type":"chat"}`)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, host+"/api/ide/v1/model_list", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range s.modelListHeaders(cred, machineID, deviceID) {
 		req.Header.Set(k, v)
 	}
-	cl := s.httpClient()
-	resp, err := cl.Do(req)
+	resp, err := s.httpClient().Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("traectl: model_list HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))
+		return nil, fmt.Errorf("model_list HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))
 	}
 	var out struct {
 		ModelConfigs []map[string]any `json:"model_configs"`
@@ -89,7 +241,7 @@ func (s *Store) FetchModelList(ctx context.Context) ([]ModelListEntry, error) {
 		Data         []map[string]any `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("traectl: 解析 model_list: %w", err)
+		return nil, fmt.Errorf("解析 model_list: %w", err)
 	}
 	raws := out.ModelConfigs
 	if len(raws) == 0 {
@@ -109,10 +261,9 @@ func (s *Store) FetchModelList(ctx context.Context) ([]ModelListEntry, error) {
 		entries = append(entries, e)
 	}
 	if len(entries) == 0 {
-		return nil, fmt.Errorf("traectl: model_list 返回空（响应：%s）", truncate(string(raw), 200))
+		return nil, fmt.Errorf("model_list 返回空（响应：%s）", truncate(string(raw), 200))
 	}
-	// 过滤掉官方标为不可用的模型（status=false 或 selectable=false）。
-	// 如果全被过滤掉就不过滤（宁可留着也不要空列表）。
+	// 只过滤明确不可用的（status=false / selectable=false）；全被滤掉就不过滤。
 	filtered := make([]ModelListEntry, 0, len(entries))
 	for _, e := range entries {
 		if e.Enabled {
@@ -125,7 +276,7 @@ func (s *Store) FetchModelList(ctx context.Context) ([]ModelListEntry, error) {
 	return entries, nil
 }
 
-// parseModelListEntry 把一个 model_configs 里的对象整成 ModelListEntry。
+// parseModelListEntry 把一个模型对象整成 ModelListEntry。
 //
 // 字段口径对照 trae2api-hub trae_catalog.py normalize_model：
 //   - name 是上游 chat 请求用的 id；display_name 是 UI 显示名
@@ -208,24 +359,21 @@ func firstAny(vals ...any) any {
 	return nil
 }
 
-// modelListBase 按产品选 core host（CN: trae-api-cn.mchost.guru / INTL: core-normal.traeapi.us）。
-func (s *Store) modelListBase() string {
-	if s.Product.Edition == EditionIntl {
-		return "https://core-normal.traeapi.us"
-	}
-	return DefaultChatBase
-}
-
 // 带缓存的模型列表（30 分钟），失败回退 nil。
 var (
 	modelListCacheAt time.Time
 	modelListCache   []ModelListEntry
 	// modelListLastErr 最近一次拉取失败原因（供上层记面板日志）。
 	modelListLastErr error
+	// modelListSource 最近一次成功来源（remote/v1/models 或 ide/v1/model_list）。
+	modelListSource string
 )
 
-// ModelListLastErr 返回最近一次 model_list 拉取的错误（成功或未尝试时为 nil）。
+// ModelListLastErr 返回最近一次模型目录拉取的错误（成功或未尝试时为 nil）。
 func ModelListLastErr() error { return modelListLastErr }
+
+// ModelListSource 返回最近一次成功拉取的来源（诊断用）。
+func ModelListSource() string { return modelListSource }
 
 // CachedModelList 拉模型列表并缓存（30 分钟）。失败返回 nil（调用方回退 DefaultCatalog）。
 func (s *Store) CachedModelList(ctx context.Context) []ModelListEntry {
