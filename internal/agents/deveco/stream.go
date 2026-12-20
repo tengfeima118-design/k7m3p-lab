@@ -73,8 +73,14 @@ func (m *Module) ChatStream(ctx context.Context, req core.ChatRequest, emit func
 
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 8<<20)
+	// 调试：记录前几行原文（排查“流式返回空 content”）。最多 5 行。
+	dbgN := 0
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
+		if dbgN < 5 {
+			core.Logf("debug", "deveco", "stream raw: "+truncate(line, 300))
+			dbgN++
+		}
 		if !strings.HasPrefix(line, "data:") {
 			continue
 		}
@@ -85,6 +91,10 @@ func (m *Module) ChatStream(ctx context.Context, req core.ChatRequest, emit func
 		var ev map[string]any
 		if json.Unmarshal([]byte(data), &ev) != nil {
 			continue
+		}
+		// 上游流内错误（之前没处理，导致限流/拒绝时返回空流而客户端以为成功）
+		if e, ok := ev["error"]; ok && e != nil {
+			return fmt.Errorf("deveco 流内错误: %s", truncate(fmt.Sprintf("%v", e), 300))
 		}
 		c := core.Chunk{}
 		if u, ok := ev["usage"].(map[string]any); ok {
