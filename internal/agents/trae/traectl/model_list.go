@@ -57,6 +57,7 @@ func (s *Store) FetchModelList(ctx context.Context) ([]ModelListEntry, error) {
 	entries, err := s.fetchRemoteModels(ctx)
 	if err == nil && len(entries) > 0 {
 		modelListSource = "remote/v1/models"
+		modelListLegacyNote = ""
 		return entries, nil
 	}
 	remoteErr := err
@@ -70,6 +71,7 @@ func (s *Store) FetchModelList(ctx context.Context) ([]ModelListEntry, error) {
 	entries2, err2 := s.fetchModelListLegacy(ctx)
 	if err2 == nil && len(entries2) > 0 {
 		modelListSource = "ide/v1/model_list"
+		modelListLegacyNote = fmt.Sprintf("remote models 不可用(%v)，回退 ide/v1/model_list（%d 个，通常只有几个老模型）", remoteErr, len(entries2))
 		return entries2, nil
 	}
 	if remoteErr != nil && err2 != nil {
@@ -104,6 +106,9 @@ func (s *Store) modelListHeaders(cred Credentials, machineID, deviceID string) m
 
 // remoteOrigins 返回主接口可选 host（INTL 多核心域名兜底，CN 单域名）。
 func (s *Store) remoteOrigins() []string {
+	if s.baseOverride != "" {
+		return []string{s.baseOverride}
+	}
 	if s.Product.Edition == EditionIntl {
 		return []string{"https://core-normal.traeapi.us", "https://core-normal.trae.ai"}
 	}
@@ -139,7 +144,7 @@ func (s *Store) fetchRemoteModels(ctx context.Context) ([]ModelListEntry, error)
 			continue
 		}
 		if resp.StatusCode != http.StatusOK {
-			lastErr = fmt.Errorf("remote models HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))
+			lastErr = fmt.Errorf("remote models HTTP %d: %s", resp.StatusCode, truncate(string(raw), 600))
 			continue
 		}
 		entries, perr := parseRemoteModels(raw)
@@ -170,13 +175,13 @@ func parseRemoteModels(raw []byte) ([]ModelListEntry, error) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("解析 remote models: %w（响应：%s）", err, truncate(string(raw), 200))
+		return nil, fmt.Errorf("解析 remote models: %w（响应：%s）", err, truncate(string(raw), 600))
 	}
 	if doc.Code != nil && *doc.Code != 0 {
-		return nil, fmt.Errorf("remote models code=%d（响应：%s）", *doc.Code, truncate(string(raw), 200))
+		return nil, fmt.Errorf("remote models code=%d（响应：%s）", *doc.Code, truncate(string(raw), 600))
 	}
 	if doc.Data == nil || len(doc.Data.List) == 0 {
-		return nil, fmt.Errorf("remote models 返回空（响应：%s）", truncate(string(raw), 200))
+		return nil, fmt.Errorf("remote models 返回空（响应：%s）", truncate(string(raw), 600))
 	}
 	byFn := map[string][]map[string]any{}
 	for _, g := range doc.Data.List {
@@ -198,7 +203,7 @@ func parseRemoteModels(raw []byte) ([]ModelListEntry, error) {
 		}
 	}
 	if len(entries) == 0 {
-		return nil, fmt.Errorf("remote models 没有可解析条目（响应：%s）", truncate(string(raw), 200))
+		return nil, fmt.Errorf("remote models 没有可解析条目（响应：%s）", truncate(string(raw), 600))
 	}
 	return entries, nil
 }
@@ -233,7 +238,7 @@ func (s *Store) fetchModelListLegacy(ctx context.Context) ([]ModelListEntry, err
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("model_list HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))
+		return nil, fmt.Errorf("model_list HTTP %d: %s", resp.StatusCode, truncate(string(raw), 600))
 	}
 	var out struct {
 		ModelConfigs []map[string]any `json:"model_configs"`
@@ -261,7 +266,7 @@ func (s *Store) fetchModelListLegacy(ctx context.Context) ([]ModelListEntry, err
 		entries = append(entries, e)
 	}
 	if len(entries) == 0 {
-		return nil, fmt.Errorf("model_list 返回空（响应：%s）", truncate(string(raw), 200))
+		return nil, fmt.Errorf("model_list 返回空（响应：%s）", truncate(string(raw), 600))
 	}
 	// 只过滤明确不可用的（status=false / selectable=false）；全被滤掉就不过滤。
 	filtered := make([]ModelListEntry, 0, len(entries))
@@ -367,7 +372,12 @@ var (
 	modelListLastErr error
 	// modelListSource 最近一次成功来源（remote/v1/models 或 ide/v1/model_list）。
 	modelListSource string
+	// modelListLegacyNote 走了 legacy 兜底时的说明（供上层记 warn 日志）。
+	modelListLegacyNote string
 )
+
+// ModelListLegacyNote 返回走了 legacy 兜底时的说明（否则空串）。
+func ModelListLegacyNote() string { return modelListLegacyNote }
 
 // ModelListLastErr 返回最近一次模型目录拉取的错误（成功或未尝试时为 nil）。
 func ModelListLastErr() error { return modelListLastErr }

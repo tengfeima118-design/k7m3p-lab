@@ -137,6 +137,28 @@ func mcpTools() []map[string]any {
 		{"name": "diag", "description": "诊断总览：把 status/accounts/balances/limits/最近日志一次打包，用于排障", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
 		{"name": "refresh_balances", "description": "立即刷新四家余额并落快照（唯一会写状态的动作，仅本机查询，不触达签到）", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
 		{"name": "checkin_status", "description": "只读查签到状态：每家今天是否已签（trae/minimax/workbuddy 走上游只读状态接口；deveco 无签到）", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
+		{"name": "models", "description": "各 agent 的模型目录（含 id / 显示名 / 上下文窗口 / 倍率 / 价格）。可选 agent 只看一家", "inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"agent": map[string]any{"type": "string", "description": "只查这一家（trae/minimax/workbuddy/deveco）；不传=全部"},
+			},
+		}},
+		{"name": "model_diag", "description": "模型目录诊断：数据来源（动态目录/硬编码）、失败原因、legacy 提示（不猜，直接给实测结论）", "inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"agent": map[string]any{"type": "string", "description": "只看一家；不传=全部"},
+			},
+		}},
+		{"name": "relay_test", "description": "实测反代：对指定 agent 发一次真实请求，返回耗时 / 首块时间 / 块数 / 内容 / 错误（用于验证流式是否通）", "inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"agent":  map[string]any{"type": "string", "description": "trae / minimax / workbuddy / deveco"},
+				"model":  map[string]any{"type": "string", "description": "模型 id（不带前缀）；不传=该家第一个模型"},
+				"prompt": map[string]any{"type": "string", "description": "提示词，默认 Hi"},
+				"stream": map[string]any{"type": "boolean", "description": "是否走流式（默认 true）"},
+			},
+			"required": []string{"agent"},
+		}},
 		{"name": "checkin", "description": "执行今日签到（每家调一次；今天已签到成功的 agent 自动跳过）。可选 agent 只签一家", "inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -172,10 +194,13 @@ func (m *MCP) callTool(name string, args json.RawMessage) (string, bool) {
 		}
 		return jsonText(map[string]any{"ok": true, "logs": RecentLogs(n)}), false
 	case "diag":
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
 		return jsonText(map[string]any{
 			"ok": true, "status": m.status(), "accounts": m.accounts(),
 			"balances": m.balances(), "limits": m.limits(),
-			"logs": RecentLogs(50),
+			"model_diag": m.modelDiag(ctx, ""),
+			"logs":       RecentLogs(50),
 		}), false
 	case "refresh_balances":
 		return jsonText(map[string]any{"ok": true, "result": RefreshBalances(m.reg)}), false
@@ -183,6 +208,33 @@ func (m *MCP) callTool(name string, args json.RawMessage) (string, bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
 		return jsonText(map[string]any{"ok": true, "agents": CheckinStatusInfo(ctx, m.reg)}), false
+	case "models":
+		var a struct {
+			Agent string `json:"agent"`
+		}
+		_ = json.Unmarshal(args, &a)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		return jsonText(m.models(ctx, a.Agent)), false
+	case "model_diag":
+		var a struct {
+			Agent string `json:"agent"`
+		}
+		_ = json.Unmarshal(args, &a)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		return jsonText(m.modelDiag(ctx, a.Agent)), false
+	case "relay_test":
+		var a struct {
+			Agent  string `json:"agent"`
+			Model  string `json:"model"`
+			Prompt string `json:"prompt"`
+			Stream *bool  `json:"stream"`
+		}
+		_ = json.Unmarshal(args, &a)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		return jsonText(m.relayTest(ctx, a.Agent, a.Model, a.Prompt, a.Stream)), false
 	case "checkin":
 		var a struct {
 			Agent string `json:"agent"`
@@ -262,6 +314,171 @@ func (m *MCP) accounts() map[string]any {
 		}
 	}
 	return map[string]any{"ok": true, "accounts": out, "count": len(out)}
+}
+
+// models 通过 MCP 暴露四家模型目录（含倍率/窗口/价格），可选 agent 过滤。
+func (m *MCP) models(ctx context.Context, agent string) map[string]any {
+	out := []map[string]any{}
+	errs := map[string]string{}
+	for _, a := range m.reg.All() {
+		if agent != "" && a.ID != agent {
+			continue
+		}
+		rel := a.Relay()
+		if rel == nil {
+			errs[a.ID] = "relay 分区未接入"
+			continue
+		}
+		ms, err := rel.Models(ctx)
+		if err != nil {
+			errs[a.ID] = err.Error()
+			continue
+		}
+		for _, mm := range ms {
+			out = append(out, map[string]any{
+				"agent": a.ID, "id": mm.ID, "name": mm.Name,
+				"context_window": mm.ContextWindow, "max_output": mm.MaxOutput,
+				"description": mm.Description,
+				"input_price": mm.InputPrice, "output_price": mm.OutputPrice,
+				"rate": mm.Rate,
+			})
+		}
+	}
+	res := map[string]any{"ok": true, "models": out, "count": len(out)}
+	if len(errs) > 0 {
+		res["errors"] = errs
+	}
+	return res
+}
+
+// modelDiag 汇总各 agent 的模型目录诊断（谁实现了 ModelDiagProvider 就给谁）。
+func (m *MCP) modelDiag(ctx context.Context, agent string) map[string]any {
+	out := map[string]any{}
+	for _, a := range m.reg.All() {
+		if agent != "" && a.ID != agent {
+			continue
+		}
+		var dp ModelDiagProvider
+		for _, slot := range []any{a.Relay(), a.Login(), a.Checkin(), a.Quota()} {
+			if slot == nil {
+				continue
+			}
+			if p, ok := slot.(ModelDiagProvider); ok {
+				dp = p
+				break
+			}
+		}
+		if dp == nil {
+			out[a.ID] = map[string]any{"agent": a.ID, "note": "该 agent 未实现 ModelDiagProvider"}
+			continue
+		}
+		d, err := dp.ModelDiag(ctx)
+		if err != nil {
+			out[a.ID] = map[string]any{"agent": a.ID, "error": err.Error()}
+			continue
+		}
+		out[a.ID] = d
+	}
+	return map[string]any{"ok": true, "agents": out}
+}
+
+// relayTest 真发一次反代请求，返回耗时/首块/块数/内容/错误（验证反代是否通）。
+//
+// 这是「检测的事通过 MCP 做」的核心：不靠猜，直接实测。
+func (m *MCP) relayTest(ctx context.Context, agent, model, prompt string, streamPtr *bool) map[string]any {
+	res := map[string]any{"ok": false, "agent": agent, "model": model}
+	a, ok := m.reg.Get(agent)
+	if !ok {
+		res["error"] = "unknown agent: " + agent
+		return res
+	}
+	rel := a.Relay()
+	if rel == nil {
+		res["error"] = "relay 分区未接入"
+		return res
+	}
+	stream := true
+	if streamPtr != nil {
+		stream = *streamPtr
+	}
+	if prompt == "" {
+		prompt = "Hi"
+	}
+	// 没给 model 就用该家第一个模型
+	if model == "" {
+		ms, err := rel.Models(ctx)
+		if err != nil {
+			res["error"] = "拉模型失败: " + err.Error()
+			return res
+		}
+		if len(ms) == 0 {
+			res["error"] = "该 agent 模型目录为空"
+			return res
+		}
+		model = ms[0].ID
+	}
+	res["model"] = model
+	res["stream"] = stream
+	creq := ChatRequest{
+		Model:    model,
+		Messages: []Message{{Role: "user", Content: prompt}},
+		Stream:   stream,
+	}
+	start := time.Now()
+	if stream {
+		st, hasSt := relayStreamer(a)
+		if !hasSt {
+			res["error"] = "该 agent 未实现 Streamer（流式不可用）"
+			return res
+		}
+		var chunks, content, reasoning int
+		var ttfb time.Duration
+		var lastErr error
+		err := st.ChatStream(ctx, creq, func(c Chunk) error {
+			if chunks == 0 && ttfb == 0 {
+				ttfb = time.Since(start)
+			}
+			chunks++
+			content += len(c.Content)
+			reasoning += len(c.Reasoning)
+			return nil
+		})
+		if err != nil {
+			lastErr = err
+		}
+		res["chunks"] = chunks
+		res["content_chars"] = content
+		res["reasoning_chars"] = reasoning
+		res["ttfb_ms"] = ttfb.Milliseconds()
+		res["elapsed_ms"] = time.Since(start).Milliseconds()
+		if lastErr != nil {
+			res["error"] = lastErr.Error()
+			return res
+		}
+		res["ok"] = true
+		return res
+	}
+	resp, err := rel.Chat(ctx, creq)
+	if err != nil {
+		res["error"] = err.Error()
+		res["elapsed_ms"] = time.Since(start).Milliseconds()
+		return res
+	}
+	res["content_chars"] = len(resp.Content)
+	res["content_head"] = truncateHead(resp.Content, 200)
+	res["elapsed_ms"] = time.Since(start).Milliseconds()
+	res["prompt_tokens"] = resp.Usage.PromptTokens
+	res["completion_tokens"] = resp.Usage.CompletionTokens
+	res["ok"] = true
+	return res
+}
+
+func truncateHead(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
 }
 
 func (m *MCP) balances() map[string]any {

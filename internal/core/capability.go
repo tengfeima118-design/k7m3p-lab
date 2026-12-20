@@ -161,3 +161,13 @@ type Relayer interface {
 type Quotaer interface {
 	Balance(ctx context.Context) (Balance, error)
 }
+
+// ===== 可选能力（不占四个功能槽，谁实现谁就有，供面板/MCP 诊断） =====
+
+// ModelDiagProvider 可选能力：暴露模型目录的拉取诊断（数据来源、失败原因）。
+//
+// 为什么需要：MCP 要能「不猜」地告诉排查者模型目录到底走通没——是官方动态
+// 目录、还是回退了硬编码表、还是哪个端点报错。各家实现自己的诊断内容（any）。
+type ModelDiagProvider interface {
+	ModelDiag(ctx context.Context) (any, error)
+}

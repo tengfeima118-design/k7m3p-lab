@@ -293,6 +293,9 @@ type Store struct {
 
 	// proxy 出站代理地址（http/https/socks5；空 = 走全局/直连）。
 	proxy string
+
+	// baseOverride 覆盖模型目录接口的 host（仅测试用；空 = 按 Edition 用官方 host）。
+	baseOverride string
 }
 
 // Mode 返回凭据文件形态（Load 之后有效）。

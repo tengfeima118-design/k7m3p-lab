@@ -454,6 +454,9 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 		}
 		if len(entries) > 0 {
 			core.Logf("info", "trae", fmt.Sprintf("模型目录：动态 %d 个（来源 %s）", len(entries), traectl.ModelListSource()))
+			if n := traectl.ModelListLegacyNote(); n != "" {
+				core.Logf("warn", "trae", n)
+			}
 			out := make([]core.ModelInfo, 0, len(entries))
 			for _, e := range entries {
 				mi := core.ModelInfo{ID: e.ID, Name: firstNonEmpty(e.Display, e.ID)}
@@ -493,6 +496,52 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 		})
 	}
 	return out, nil
+}
+
+// ModelDiag 实现 core.ModelDiagProvider：告知模型目录的真实来源与失败原因。
+//
+// 排查时不必猜「是动态拉到了还是回退了硬编码」：这里直接给出 source / 错误 /
+// legacy 提示。会实际发一次目录请求（带 30 分钟缓存，不会每次打上游）。
+func (m *Module) ModelDiag(ctx context.Context) (any, error) {
+	acc := m.pick("")
+	diag := map[string]any{
+		"agent": "trae",
+	}
+	if acc == nil || acc.store == nil {
+		diag["account"] = false
+		diag["note"] = "没有 trae 账号（未登录），模型目录将回退硬编码 DefaultCatalog"
+		return diag, nil
+	}
+	diag["account"] = true
+	if acc.product.Edition == traectl.EditionIntl {
+		diag["edition"] = "intl"
+	} else {
+		diag["edition"] = "cn"
+	}
+	entries := acc.store.CachedModelList(ctx)
+	diag["count"] = len(entries)
+	diag["source"] = traectl.ModelListSource()
+	if note := traectl.ModelListLegacyNote(); note != "" {
+		diag["legacy_note"] = note
+	}
+	if e := traectl.ModelListLastErr(); e != nil {
+		diag["last_error"] = e.Error()
+	}
+	if len(entries) > 0 {
+		sample := entries
+		if len(sample) > 8 {
+			sample = sample[:8]
+		}
+		out := make([]map[string]any, 0, len(sample))
+		for _, e := range sample {
+			out = append(out, map[string]any{
+				"id": e.ID, "display": e.Display,
+				"context_window": e.ContextWindow, "rate": e.Rate,
+			})
+		}
+		diag["sample"] = out
+	}
+	return diag, nil
 }
 
 func (m *Module) Chat(ctx context.Context, req core.ChatRequest) (core.ChatResponse, error) {
