@@ -50,7 +50,7 @@ func (m *Module) ChatStream(ctx context.Context, req core.ChatRequest, emit func
 	}
 	body, _ := json.Marshal(payload)
 
-	h := m.apiHeaders(tok)
+	h := m.apiHeaders(acc, tok)
 	h.Set("Accept", "text/event-stream")
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, maasBase+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
@@ -73,14 +73,8 @@ func (m *Module) ChatStream(ctx context.Context, req core.ChatRequest, emit func
 
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 8<<20)
-	// 调试：记录前几行原文（排查“流式返回空 content”）。最多 5 行。
-	dbgN := 0
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
-		if dbgN < 5 {
-			core.Logf("debug", "deveco", "stream raw: "+truncate(line, 300))
-			dbgN++
-		}
 		if !strings.HasPrefix(line, "data:") {
 			continue
 		}

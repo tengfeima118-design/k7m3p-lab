@@ -446,21 +446,33 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 
 	// 动态优先
 	if acc != nil && acc.store != nil {
-		ids := acc.store.CachedModelList(ctx)
-		if len(ids) == 0 {
+		entries := acc.store.CachedModelList(ctx)
+		if len(entries) == 0 {
 			if e := traectl.ModelListLastErr(); e != nil {
 				core.Logf("warn", "trae", "model_list 拉取失败，回退硬编码目录: "+e.Error())
 			}
 		}
-		if len(ids) > 0 {
-			out := make([]core.ModelInfo, 0, len(ids))
-			for _, id := range ids {
-				mi := core.ModelInfo{ID: id, Name: id}
-				if mm, ok := byID[id]; ok {
-					mi.Name = firstNonEmpty(mm.Display, id)
-					mi.ContextWindow = int64(mm.ContextWindow)
-					mi.Rate = mm.ConsumptionRate
-					mi.Description = fmt.Sprintf("倍率 %.2f", mm.ConsumptionRate)
+		if len(entries) > 0 {
+			out := make([]core.ModelInfo, 0, len(entries))
+			for _, e := range entries {
+				mi := core.ModelInfo{ID: e.ID, Name: firstNonEmpty(e.Display, e.ID)}
+				mi.ContextWindow = e.ContextWindow
+				mi.Rate = e.Rate
+				// 官方目录没有货币价格，只有倍率（照 trae2api-hub：price 留空不编）。
+				if e.Rate > 0 {
+					mi.Description = fmt.Sprintf("倍率 %.2f", e.Rate)
+				}
+				// 上下文/倍率若上游没给，再用硬编码表补（有就补，没有就留空）。
+				if mm, ok := byID[e.ID]; ok {
+					if mi.ContextWindow == 0 {
+						mi.ContextWindow = int64(mm.ContextWindow)
+					}
+					if mi.Rate == 0 {
+						mi.Rate = mm.ConsumptionRate
+						if mi.Rate > 0 {
+							mi.Description = fmt.Sprintf("倍率 %.2f", mi.Rate)
+						}
+					}
 				}
 				out = append(out, mi)
 			}

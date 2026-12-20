@@ -53,10 +53,11 @@ const (
 )
 
 type Module struct {
-	dir   string // data/agents/deveco/accounts.json
-	http  *http.Client
-	mu    sync.Mutex
-	login *loginSession
+	dir    string // data/agents/deveco/accounts.json
+	http   *http.Client
+	mu     sync.Mutex
+	login  *loginSession
+	fileMu sync.Mutex // 串行化 accounts.json 的读-改-写（apiHeaders/ensureToken/登录并发）
 }
 
 func New(accountsFile string) *Module {
@@ -77,6 +78,15 @@ type account struct {
 	AccessExpMs  int64  `json:"access_exp_ms,omitempty"`
 	RealName     string `json:"real_name,omitempty"`
 	SavedAt      string `json:"saved_at,omitempty"`
+	// ChatID / SessionID 按账号固定（照 ah5 internal/providers/deveco/deveco.go:
+	// 257-277 用 acc.Metadata["chat_id"/"session_id"] 持久化）。
+	//
+	// 为什么不固定会出事：本文件 apiHeaders 原先是每次请求随机 hexN(16)，
+	// 上游把每个随机 Session-Id 当成「新开会话」，短时多次请求就返回
+	// HTTP 403 UserSessionLimitExceeded（"新增会话请求过于频繁"）—— 真机
+	// 表现为「Deveco 成功一次，然后一下就停」。固定后同一个账号复用同一个会话。
+	ChatID    string `json:"chat_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
 }
 
 type poolFile struct {
@@ -218,6 +228,8 @@ func (m *Module) finish(acc *account, added bool, errMsg string) {
 }
 
 func (m *Module) addAccount(jwtToken, access, refresh string, expAt time.Time, realName string) (*account, bool, error) {
+	m.fileMu.Lock()
+	defer m.fileMu.Unlock()
 	id := "dv" + fingerprint(jwtToken)
 	label := strings.TrimSpace(realName)
 	if label == "" {
@@ -331,6 +343,8 @@ func (m *Module) ensureToken(ctx context.Context, acc *account) (string, error) 
 }
 
 func (m *Module) updateAccount(a *account) error {
+	m.fileMu.Lock()
+	defer m.fileMu.Unlock()
 	f, err := m.load()
 	if err != nil {
 		return err
@@ -365,7 +379,14 @@ func (m *Module) authGet(ctx context.Context, u string, h http.Header) (int, []b
 	return resp.StatusCode, raw, nil
 }
 
-func (m *Module) apiHeaders(tok string) http.Header {
+// apiHeaders 构造上游请求头。
+//
+// Chat-Id / Session-Id 按账号固定（首次生成后写回 accounts.json 复用）：
+// 上游把每次换 Session-Id 都当成「新开会话」，随机生成会导致短时多次请求
+// 返回 403 UserSessionLimitExceeded（"新增会话请求过于频繁"），表现为
+// 「成功一次就停」。参考 ah5 prov der/deveco 用 acc.Metadata 持久化的同款做法。
+// Session-Id 上限 32 字符（超长上游返回 400）。
+func (m *Module) apiHeaders(acc *account, tok string) http.Header {
 	h := http.Header{}
 	h.Set("Authorization", "Bearer "+tok)
 	h.Set("Content-Type", "application/json")
@@ -373,11 +394,25 @@ func (m *Module) apiHeaders(tok string) http.Header {
 	h.Set("User-Agent", "deveco/"+clientVersion)
 	h.Set("x-deveco-client", "deveco-code@"+clientVersion)
 	h.Set("x-deveco-agent", "build")
-	h.Set("Chat-Id", hexN(16))
-	sess := hexN(16)
+
+	chatID, sess := "", ""
+	if acc != nil {
+		chatID, sess = acc.ChatID, acc.SessionID
+	}
+	if chatID == "" {
+		chatID = hexN(16)
+	}
+	if sess == "" {
+		sess = hexN(16)
+	}
 	if len(sess) > 32 {
 		sess = sess[:32]
 	}
+	if acc != nil && (acc.ChatID != chatID || acc.SessionID != sess) {
+		acc.ChatID, acc.SessionID = chatID, sess
+		_ = m.updateAccount(acc)
+	}
+	h.Set("Chat-Id", chatID)
 	h.Set("Session-Id", sess)
 	return h
 }
@@ -418,7 +453,7 @@ func (m *Module) Balance(ctx context.Context) (core.Balance, error) {
 	if err != nil {
 		return core.Balance{}, err
 	}
-	h := m.apiHeaders(tok)
+	h := m.apiHeaders(acc, tok)
 	st, raw, err := m.doJSON(ctx, http.MethodPost, studioBase+"/sse/codeGenie/queryUsageQuota", h, []byte("{}"))
 	if err == nil && st == http.StatusOK {
 		if b, ok := parseQuota(raw); ok {
@@ -523,7 +558,7 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := m.apiHeaders(tok)
+	h := m.apiHeaders(acc, tok)
 	u := studioBase + "/codeGenie/modelConfig?localVersion=0&pluginVersion=CLI." + clientVersion
 	st, raw, err := m.doJSON(ctx, http.MethodGet, u, h, nil)
 	if err != nil {
@@ -592,7 +627,7 @@ func (m *Module) Chat(ctx context.Context, req core.ChatRequest) (core.ChatRespo
 		msgs = append(msgs, map[string]any{"role": role, "content": mm.Content})
 	}
 	payload, _ := json.Marshal(map[string]any{"model": model, "messages": msgs, "stream": true})
-	h := m.apiHeaders(tok)
+	h := m.apiHeaders(acc, tok)
 	h.Set("Accept", "text/event-stream")
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, maasBase+"/chat/completions", bytes.NewReader(payload))
 	if err != nil {
@@ -666,7 +701,7 @@ func (m *Module) exitQueue(acc *account, model, tok string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	u := studioBase + "/sse/codeGenie/exitSessionQueue?modelId=" + url.QueryEscape(model)
-	_, _, _ = m.doJSON(ctx, http.MethodPost, u, m.apiHeaders(tok), []byte("{}"))
+	_, _, _ = m.doJSON(ctx, http.MethodPost, u, m.apiHeaders(acc, tok), []byte("{}"))
 }
 
 func truncate(s string, n int) string {
