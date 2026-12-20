@@ -356,9 +356,37 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 	}
 	out := make([]core.ModelInfo, 0, len(ms))
 	for _, x := range ms {
-		out = append(out, core.ModelInfo{ID: x.ID, Name: x.Name, ContextWindow: int64(x.Context), MaxOutput: int64(x.Output)})
+		mi := core.ModelInfo{ID: x.ID, Name: x.Name, ContextWindow: int64(x.Context), MaxOutput: int64(x.Output)}
+		// 上游 /models 不返回价格 → 按官方定价页静态映射（见 officialPrice 注释）。
+		if in, outP, ok := officialPrice(x.ID); ok {
+			mi.InputPrice, mi.OutputPrice = in, outP
+			mi.Description = fmt.Sprintf("官方定价 %.2f/%.2f 元每百万 tokens", in, outP)
+		}
+		out = append(out, mi)
 	}
 	return out, nil
+}
+
+// officialPrice MiniMax 官方语言模型定价（元/百万 tokens），来源：
+// https://platform.minimaxi.com/document/price （2026-12-20 现场拉取）。
+// 上游 /models 只给 id/name/context/output，不给价格 → 只能静态映射。
+// 注意：DeepSeek-Flash 有峰谷（高峰 2/8、空闲 1/4），这里取高峰价并在描述里写“高峰”。
+func officialPrice(id string) (in, out float64, ok bool) {
+	switch id {
+	case "MiniMax-M4":
+		return 5.00, 20.00, true
+	case "MiniMax-M4-Highspeed":
+		return 10.00, 40.00, true
+	case "MiniMax-Internal-Model":
+		return 5.00, 20.00, true
+	case "MiniMax-M3.1-Flash":
+		return 1.00, 4.00, true
+	case "DeepSeek-Flash":
+		return 2.00, 8.00, true // 高峰；空闲 1.00/4.00
+	case "MiniMax-M3":
+		return 2.10, 8.40, true // 永久五折后的≤512k 输入价
+	}
+	return 0, 0, false
 }
 
 func (m *Module) Chat(ctx context.Context, req core.ChatRequest) (core.ChatResponse, error) {

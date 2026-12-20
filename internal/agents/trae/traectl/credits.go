@@ -72,6 +72,13 @@ func (u UsageSummary) Remaining() float64 {
 }
 
 // EntitlementPack 是一个权益包。
+//
+// 逐包字段（2026-12-20 补）：`entitlement_base_info.quota.credits_limit` 是该包的
+// 额度上限，`usage.credits_amount` 是该包已用量。
+// 为什么必须读这两个：SigninHub sh_trae.py 原文「usage_summary.total_amount 是
+// 『历史获得总量』不是余额，total_amount - consumed_amount 也不可靠（会随套餐变化
+// 跳变），唯一稳定的是逐包求和：remaining = Σ max(credits_limit - credits_amount, 0)」。
+// credits_limit <= 0 是免费订阅包 / 无限量包（-1 表示不限量），不计入。
 type EntitlementPack struct {
 	DisplayDesc string `json:"display_desc"`
 	BaseInfo    struct {
@@ -79,7 +86,69 @@ type EntitlementPack struct {
 		EndTime       int64   `json:"end_time"`
 		ChargeAmount  float64 `json:"charge_amount"`
 		EntStatus     int     `json:"ent_status"`
+		ProductType   int     `json:"product_type"`
+		Quota         struct {
+			// CreditsLimit 该包额度上限。nil = 上游未给（按免费/无限处理）；
+			// <0 = 不限量；>0 = 正常额度包。
+			CreditsLimit *float64 `json:"credits_limit"`
+		} `json:"quota"`
 	} `json:"entitlement_base_info"`
+	Usage struct {
+		// CreditsAmount 该包已用额度。
+		CreditsAmount float64 `json:"credits_amount"`
+	} `json:"usage"`
+}
+
+// PackRemaining 该包剩余额度（credits_limit - credits_amount，负值钳 0）。
+// ok=false 表示该包不计入（credits_limit 缺失或 <=0，即免费/不限量包）。
+func (p EntitlementPack) PackRemaining() (float64, bool) {
+	l := p.BaseInfo.Quota.CreditsLimit
+	if l == nil || *l <= 0 {
+		return 0, false
+	}
+	r := *l - p.Usage.CreditsAmount
+	if r < 0 {
+		r = 0
+	}
+	return r, true
+}
+
+// PackLimit 该包额度上限；ok=false 表示不计入（同上）。
+func (p EntitlementPack) PackLimit() (float64, bool) {
+	l := p.BaseInfo.Quota.CreditsLimit
+	if l == nil || *l <= 0 {
+		return 0, false
+	}
+	return *l, true
+}
+
+// PackUsed 该包已用量（仅当包计入时返回）。
+func (p EntitlementPack) PackUsed() (float64, bool) {
+	l := p.BaseInfo.Quota.CreditsLimit
+	if l == nil || *l <= 0 {
+		return 0, false
+	}
+	return p.Usage.CreditsAmount, true
+}
+
+// SumPacks 逐包求和：返回 (remaining, limit, used)。
+// 照 SigninHub sh_trae.py / wb6 TraeCreditsUsage 的口径（credits_limit<=0 跳过）。
+func (u *EntUsage) SumPacks() (remaining, limit, used float64) {
+	if u == nil {
+		return 0, 0, 0
+	}
+	for _, p := range u.Packs {
+		r, ok := p.PackRemaining()
+		if !ok {
+			continue
+		}
+		l, _ := p.PackLimit()
+		us, _ := p.PackUsed()
+		remaining += r
+		limit += l
+		used += us
+	}
+	return remaining, limit, used
 }
 
 // EntUsage 是额度用量响应。

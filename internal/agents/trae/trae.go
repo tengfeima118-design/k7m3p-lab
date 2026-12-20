@@ -397,17 +397,41 @@ func (m *Module) Balance(ctx context.Context) (core.Balance, error) {
 	if err != nil {
 		return core.Balance{}, err
 	}
+	// 逐包求和（2026-12-20 修）：
+	// 以前用 u.UsageSummary.Remaining() = total_amount - consumed_amount，
+	// 但 SigninHub sh_trae.py 实测原文：「total_amount 是『历史获得总量』不是余额，
+	// total_amount - consumed_amount 也不可靠（会随套餐变化跳变），唯一稳定的是逐包求和」。
+	// wb6 的 TraeCreditsUsage 也是 Σ max(credits_limit - credits_amount, 0)。
+	rem, limit, used := u.SumPacks()
+	if limit <= 0 {
+		// 逐包拿不到（上游没给 quota.credits_limit，如国际版）→ 回退旧口径，但标注
+		return core.Balance{
+			Available: u.UsageSummary.Remaining(),
+			Used:      u.UsageSummary.ConsumedAmount,
+			Unit:      "credit",
+			Note:      fmt.Sprintf("总额度 %.0f（逐包无额度，回退汇总口径）", u.UsageSummary.TotalAmount),
+			FetchedAt: time.Now(),
+		}, nil
+	}
 	return core.Balance{
-		Available: u.UsageSummary.Remaining(),
-		Used:      u.UsageSummary.ConsumedAmount,
+		Available: rem,
+		Used:      used,
 		Unit:      "credit",
-		Note:      fmt.Sprintf("总额度 %.0f", u.UsageSummary.TotalAmount),
+		Note:      fmt.Sprintf("逐包求和：上限 %.0f", limit),
 		FetchedAt: time.Now(),
 	}, nil
 }
 
 // ===== 反代 =====
 
+// Models 返回 trae 模型目录。
+//
+// 2026-12-20 改：**优先动态拉官方 model_list**（traectl.FetchModelList，照 ah5），
+// 再拿 DefaultCatalog 的元信息（倍率/上下文/展示名）去补匹配到的 ID；
+// 动态拉不到（没账号/网络错）才回退硬编码 DefaultCatalog。
+//
+// 为什么：对 docs.trae.cn 内置模型页核实，硬编码表已与官方大幅偏离（缺 GLM-5.4、
+// DeepSeek-V4.1-Flash-1214、MiniMax-M4 等，还留着已下线的模型）。
 func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 	acc := m.pick("")
 	prod := traectl.ProductByKeyOrZero("trae-cn")
@@ -415,6 +439,30 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 		prod = acc.product
 	}
 	cat := traectl.DefaultCatalog(prod)
+	byID := map[string]traectl.Model{}
+	for _, mm := range cat.Models {
+		byID[mm.ID] = mm
+	}
+
+	// 动态优先
+	if acc != nil && acc.store != nil {
+		if ids := acc.store.CachedModelList(ctx); len(ids) > 0 {
+			out := make([]core.ModelInfo, 0, len(ids))
+			for _, id := range ids {
+				mi := core.ModelInfo{ID: id, Name: id}
+				if mm, ok := byID[id]; ok {
+					mi.Name = firstNonEmpty(mm.Display, id)
+					mi.ContextWindow = int64(mm.ContextWindow)
+					mi.Rate = mm.ConsumptionRate
+					mi.Description = fmt.Sprintf("倍率 %.2f", mm.ConsumptionRate)
+				}
+				out = append(out, mi)
+			}
+			return out, nil
+		}
+	}
+
+	// 回退硬编码
 	out := make([]core.ModelInfo, 0, len(cat.Models))
 	for _, mm := range cat.Models {
 		out = append(out, core.ModelInfo{
