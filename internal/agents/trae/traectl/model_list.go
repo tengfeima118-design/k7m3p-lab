@@ -108,7 +108,12 @@ func (s *Store) modelListBase() string {
 var (
 	modelListCacheAt time.Time
 	modelListCache   []string
+	// modelListLastErr 最近一次拉取失败原因（供上层记面板日志）。
+	modelListLastErr error
 )
+
+// ModelListLastErr 返回最近一次 model_list 拉取的错误（成功或未尝试时为 nil）。
+func ModelListLastErr() error { return modelListLastErr }
 
 // CachedModelList 拉模型列表并缓存（30 分钟）。失败返回 nil（调用方回退 DefaultCatalog）。
 func (s *Store) CachedModelList(ctx context.Context) []string {
@@ -117,6 +122,7 @@ func (s *Store) CachedModelList(ctx context.Context) []string {
 	}
 	ids, err := s.FetchModelList(ctx)
 	if err != nil || len(ids) == 0 {
+		modelListLastErr = err
 		return nil
 	}
 	modelListCache = ids

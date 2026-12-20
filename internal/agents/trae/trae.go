@@ -446,7 +446,13 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 
 	// 动态优先
 	if acc != nil && acc.store != nil {
-		if ids := acc.store.CachedModelList(ctx); len(ids) > 0 {
+		ids := acc.store.CachedModelList(ctx)
+		if len(ids) == 0 {
+			if e := traectl.ModelListLastErr(); e != nil {
+				core.Logf("warn", "trae", "model_list 拉取失败，回退硬编码目录: "+e.Error())
+			}
+		}
+		if len(ids) > 0 {
 			out := make([]core.ModelInfo, 0, len(ids))
 			for _, id := range ids {
 				mi := core.ModelInfo{ID: id, Name: id}
