@@ -886,7 +886,47 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .acts-inner { display: flex; flex-wrap: wrap; justify-content: flex-end; }
   .acts-inner .slot { display: none; }
   .dlg .tabs { margin-left: 0; }
-}/* ══ DSH-MOBILE-PATCH-END ══ */
+}
+/* ══ 窄屏卡片化（2026-12-21，用户：本机直接看全，不用左右滑）══════════════
+   之前 .acc 在 560px 以下是 min-width:480 + .tbl-wrap 横滑，360px 屏必须
+   左右拖动才能看全。这里把带 data-label 的表格在 <=640px 改成一账号/模型一张卡片：
+   - tr → 块状卡片（圆角卡 + 分隔线）
+   - td → 2 列网格（label | value），label 用 td::before 取 data-label
+   - thead 隐藏（不需要列头了）
+   仅作用在带 data-label 的 td 上（账号/模型/积分包），其余表不动。 */
+@media (max-width: 640px) {
+  table.acc:has(td[data-label]) > thead { display: none; }
+  table.acc:has(td[data-label]) { min-width: 0 !important; width: 100%; display: block; }
+  table.acc:has(td[data-label]) > tbody { display: block; }
+  table.acc:has(td[data-label]) > tbody > tr {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 2px 10px;
+    background: var(--surface-2); border-radius: 12px; padding: 10px 12px;
+    margin-bottom: 8px;
+  }
+  table.acc:has(td[data-label]) > tbody > tr > td {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; padding: 2px 0; border: 0; min-width: 0;
+    white-space: normal; word-break: break-word; text-align: right;
+  }
+  table.acc:has(td[data-label]) > tbody > tr > td::before {
+    content: attr(data-label); color: var(--ink-3); font-size: 11.5px;
+    font-weight: 400; text-align: left; flex: none;
+  }
+  /* 账号列（who）与操作列占整行 */
+  table.acc:has(td[data-label]) td.who,
+  table.acc:has(td[data-label]) td.acts { grid-column: 1 / -1; }
+  table.acc:has(td[data-label]) td.who { display: block; text-align: left; }
+  table.acc:has(td[data-label]) td.who::before { display: none; }
+  table.acc:has(td[data-label]) td.mark { display: none; }
+  table.acc:has(td[data-label]) td.acts .acts-inner { justify-content: flex-start; }
+  table.acc:has(td[data-label]) td.usage-cell { min-width: 0; }
+  table.acc:has(td[data-label]) td.cred { display: grid; grid-template-columns: auto 1fr; }
+  /* 空状态行（colspan）不能变卡片 */
+  table.acc:has(td[data-label]) > tbody > tr:has(td[colspan]) { display: block; }
+  table.acc:has(td[data-label]) > tbody > tr:has(td[colspan]) > td { display: block; }
+  table.acc:has(td[data-label]) > tbody > tr:has(td[colspan]) > td::before { display: none; }
+}
+/* ══ DSH-MOBILE-PATCH-END ══ */
 /* ── 余额趋势（view-balhist）──────────────────────────────── */
 .stats .st { padding: 14px 17px; border-right: 1px solid var(--line-soft); }
 .stats .st:last-child { border-right: none; }
@@ -978,8 +1018,14 @@ pre.gwlog{margin:0;padding:14px 17px;font:11.5px/1.5 var(--mono);white-space:pre
   </section>
 
   <section class="view" id="view-packages" hidden>
-    <div class="box"><header><h3>积分构成<span class="hint">逐包明细</span></h3><span class="grow"></span><span class="note" id="pkgSummary"></span><button class="xs" id="btnPkg">刷新</button></header>
-      <div class="tbl-wrap"><table class="acc"><thead><tr><th>agent</th><th>包名</th><th>总量</th><th>已用</th><th>剩余</th><th>到期</th><th>备注</th></tr></thead><tbody id="pkgBody"></tbody></table></div>
+    <div class="box"><header><h3>积分构成<span class="hint">按账号 · 含到期</span></h3><span class="grow"></span><span class="note" id="pkgSummary"></span><button class="xs" id="btnPkg">刷新</button></header>
+      <div class="pad"><div id="pkCards" class="pk-grid"></div></div>
+    </div>
+    <div class="box"><header><h3>直到期分布<span class="hint">各到期日到期的剩余积分</span></h3><span class="grow"></span><span class="note" id="pkExpiryNote"></span></header>
+      <div class="pad"><div id="pkExpiry" class="pk-expiry-chart"></div></div>
+    </div>
+    <div class="box"><header><h3>逐包明细<span class="hint">默认到期近的在前</span></h3></header>
+      <div class="tbl-wrap"><table class="acc"><thead><tr><th>agent</th><th>包名</th><th>总量</th><th>已用</th><th>剩余</th><th>到期</th><th>剩余天数</th><th>备注</th></tr></thead><tbody id="pkgBody"></tbody></table></div>
     </div>
   </section>
 
@@ -1102,14 +1148,14 @@ function renderAccounts(list){
     var usage='<span class="usage-line"><span class="usage-item"><b>'+fmtK(st.requests||0)+'</b><em>次</em></span> <span class="usage-item"><b>'+fmtK((st.prompt_tokens||0)+(st.completion_tokens||0))+'</b><em>tok</em></span></span>';
     return '<tr title="uid: '+esc(s.uid)+'">'+
       '<td class="mark" aria-hidden="true"><i></i></td>'+
-      '<td class="who"><div class="nm">'+esc(s.label||s.uid||'未命名')+(s.region==='global'?' <span class="realm-tag">国际版</span>':'')+'</div><div class="id">'+esc(s.agent)+' · '+esc(String(s.uid||'').slice(0,16))+'</div>'+
+      '<td class="who" data-label="账号"><div class="nm">'+esc(s.label||s.uid||'未命名')+(s.region==='global'?' <span class="realm-tag">国际版</span>':'')+'</div><div class="id">'+esc(s.agent)+' · '+esc(String(s.uid||'').slice(0,16))+'</div>'+
         (s.expires_at?'<div class="hint">到期 '+fmtTime(s.expires_at)+'</div>':'')+'</td>'+
-      '<td>'+tag+lim+'</td>'+
-      '<td class="cred"><div class="n">'+credTxt+'</div><div class="bar"><i style="width:'+pct+'%"></i></div></td>'+
-      '<td class="num">'+(s.stats?(s.stats.ok||0):0)+' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">'+(s.stats?(s.stats.errors||0):0)+'</span></td>'+
-      '<td class="num usage-cell">'+usage+'</td>'+
-      '<td class="num" style="color:var(--ink-3)">'+ago(s.balance?s.balance.fetched_at:'')+'</td>'+
-      '<td class="acts"><div class="acts-inner">'+
+      '<td data-label="状态">'+tag+lim+'</td>'+
+      '<td class="cred" data-label="积分"><div class="n">'+credTxt+'</div><div class="bar"><i style="width:'+pct+'%"></i></div></td>'+
+      '<td class="num" data-label="成功/失败">'+(s.stats?(s.stats.ok||0):0)+' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">'+(s.stats?(s.stats.errors||0):0)+'</span></td>'+
+      '<td class="num usage-cell" data-label="用量">'+usage+'</td>'+
+      '<td class="num" data-label="最近更新" style="color:var(--ink-3)">'+ago(s.balance?s.balance.fetched_at:'')+'</td>'+
+      '<td class="acts" data-label="操作"><div class="acts-inner">'+
         '<button class="xs ghost" onclick="doQuota(\''+s.agent+'\')">查余额</button>'+
         '<button class="xs ghost" onclick="doCheckin(\''+s.agent+'\')">签到</button>'+
       '</div></td></tr>';
@@ -1160,13 +1206,57 @@ async function loadUsage(){
   }).join('');
 }
 
+var lastPackages=[];
 async function loadPackages(){
   var d=await api('GET','/panel/api/packages');
   var tb=$('pkgBody');
-  if(d.error){tb.innerHTML='<tr><td colspan="7"><div class="empty">'+esc(d.error)+'</div></td></tr>';return;}
-  var ps=d.packages||[];$('pkgSummary').textContent='共 '+ps.length+' 个包';
-  if(!ps.length){tb.innerHTML='<tr><td colspan="7"><div class="empty">暂无额度包（或该家不支持逐包明细）</div></td></tr>';return;}
-  tb.innerHTML=ps.map(function(p){return '<tr><td><span class="tag mute">'+esc(p.agent)+'</span></td><td>'+esc(p.name)+'</td><td class="num">'+(p.total||0)+'</td><td class="num">'+(p.used||0)+'</td><td class="num">'+(p.remain||0)+'</td><td class="hint">'+fmtTime(p.expire_at)+'</td><td class="hint">'+esc(p.note||'')+'</td></tr>';}).join('');
+  if(d.error){tb.innerHTML='<tr><td colspan="8"><div class="empty">'+esc(d.error)+'</div></td></tr>';$('pkCards').innerHTML='';$('pkExpiry').innerHTML='';return;}
+  var ps=d.packages||[];lastPackages=ps;$('pkgSummary').textContent='共 '+ps.length+' 个包';
+  renderPackages(ps);
+}
+function daysLeft(t){if(!t)return null;var x=new Date(t);if(isNaN(x))return null;var d=(x.getTime()-Date.now())/86400000;return d;}
+function expiryColor(days){if(days==null)return 'var(--ink-3)';if(days<0)return 'var(--ink-3)';if(days<=3)return 'var(--bad)';if(days<=14)return 'var(--warn)';return 'var(--ok)';}
+function renderPackages(ps){
+  // 按 agent 聚合账户卡（每 agent 一张，显示余额、来源构成、到期条）
+  var byAg={};ps.forEach(function(p){var a=p.agent||'?';if(!byAg[a])byAg[a]={agent:a,items:[]};byAg[a].items.push(p);});
+  var ags=Object.keys(byAg);
+  $('pkCards').innerHTML=ags.map(function(a){
+    var it=byAg[a].items;var remain=0;it.forEach(function(p){remain+=Number(p.remain||0);});
+    // 来源构成条：按包名分组
+    var byName={};it.forEach(function(p){var n=p.name||'(未命名)';byName[n]=(byName[n]||0)+Number(p.remain||0);});
+    var tmax=Math.max(1,remain);
+    var bar=Object.keys(byName).map(function(n){var w=Math.round(byName[n]/tmax*100);return '<i style="width:'+w+'%;background:var(--accent)" title="'+esc(n)+' '+fmtK(byName[n])+'"></i>';}).join('');
+    // 到期分布条：按 days 排序设色
+    var sorted=it.slice().sort(function(x,y){return (daysLeft(x.expire_at)||9999)-(daysLeft(y.expire_at)||9999);});
+    var ebar=sorted.map(function(p){var dl=daysLeft(p.expire_at);var c=expiryColor(dl);return '<i style="flex:'+Math.max(1,Math.round(Number(p.remain||0)))+' 1 0;background:'+c+'" title="'+esc(p.name)+' '+fmtK(p.remain)+' 到期 '+fmtTime(p.expire_at)+'"></i>';}).join('');
+    return '<div class="pk-card"><div class="who"><span class="nm">'+esc(a)+'</span></div>'+
+      '<div class="big">'+fmtK(remain)+'</div>'+
+      '<div class="sub">共 '+it.length+' 个包</div>'+
+      '<div class="mixbar">'+bar+'</div>'+
+      '<div class="expirybar">'+ebar+'</div></div>';
+  }).join('');
+  // 到期分布：按日期分组汇总
+  var byDay={};ps.forEach(function(p){if(!p.expire_at)return;var k=String(p.expire_at).slice(0,10);byDay[k]=(byDay[k]||0)+Number(p.remain||0);});
+  var days=Object.keys(byDay).sort();
+  $('pkExpiryNote').textContent=days.length?days.length+' 个到期日':'';
+  if(!days.length){$('pkExpiry').innerHTML='<div class="pk-expiry-empty">暂无到期数据</div>';return;}
+  var maxv=Math.max.apply(null,days.map(function(k){return byDay[k];}).concat([1]));
+  var lastd=days[days.length-1];var dl=daysLeft(lastd);
+  var head='<div class="pk-expiry-hdr"><span>到期日</span><span>剩余积分</span><b>即将过期</b></div>';
+  $('pkExpiry').innerHTML=head+days.map(function(k){
+    var v=byDay[k];var w=Math.round(v/maxv*100);var dl=daysLeft(k);var col=expiryColor(dl);
+    var lbl='随时';if(dl!=null)lbl=dl<=0?'已过期':(dl<1?''+Math.round(dl*24)+'h':'约'+Math.round(dl)+'天');
+    return '<div class="pk-expiry-row"><span>'+esc(String(k).slice(5))+'</span>'+
+      '<div class="pk-expiry-track"><i class="pk-expiry-seg" style="width:'+w+'%;--seg-color:'+col+'"></i></div>'+
+      '<b>'+lbl+'</b></div>';
+  }).join('');
+  // 明细：默认到期近的在前
+  var tb=$('pkgBody');
+  if(!ps.length){tb.innerHTML='<tr><td colspan="8"><div class="empty">暂无额度包</div></td></tr>';return;}
+  var rows=ps.slice().sort(function(x,y){return (daysLeft(x.expire_at)||9999)-(daysLeft(y.expire_at)||9999);});
+  tb.innerHTML=rows.map(function(p){var dl=daysLeft(p.expire_at);var col=expiryColor(dl);
+    return '<tr><td><span class="tag mute">'+esc(p.agent||'')+'</span></td><td>'+esc(p.name||'')+'</td><td class="num">'+(p.total||0)+'</td><td class="num">'+(p.used||0)+'</td><td class="num">'+(p.remain||0)+'</td><td class="hint">'+fmtTime(p.expire_at)+'</td><td class="num" style="color:'+col+'">'+(dl!=null?(Math.round(dl)+'d'):'—')+'</td><td class="hint">'+esc(p.note||'')+'</td></tr>';
+  }).join('');
 }
 
 async function loadBalHist(){

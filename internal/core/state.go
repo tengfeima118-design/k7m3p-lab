@@ -148,7 +148,20 @@ var resetTimeRE = regexp.MustCompile(`\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}`)
 // softRateResetLoc 上游文案里的时间恒为 UTC+8（wb2api 实测结论）。
 var softRateResetLoc = time.FixedZone("UTC+8", 8*60*60)
 
-// NoteError 从错误文本里识别限流/额度耗尽并记一条冷却（认 HTTP 429 / 6004 / 14018 / 402 / 限流 / 额度）。
+// NoteError 从错误文本里识别限流/额度耗尽并记一条冷却。
+//
+// 分类口径按官方错误码表（docs.trae.cn/ide_error-codes.md，2026-12-21 拉取）：
+//
+//	4011  AI 问答今日用量已达上限  → 日额度耗尽（quota_daily），不是限流
+//	4021  今日会话次数已达上限     → 日额度耗尽
+//	4007 / 3004 / 429  → 真限流（rate_limit），退避可重试
+//	4015 / 4010  → 风控（risk），禁止立即重试、要换号
+//	4050-4052  → 排队超时（queue_timeout），短退避
+//	402 / 14018 / 余额不足 → quota_exhausted
+//	6004 / 11102 → 沿用旧识别（workbuddy 的池冷却码）
+//
+// 为什么要改：此前把 trae 的 4011 当成了「限流」，但它其实是「当日额度已用完」——
+// 处理方式完全不同（限流=短冷却后重试；日额度=今天别再打了，直接换号或等次日）。
 func (c *cooldownStore) NoteError(agent, model string, err error) {
 	if err == nil {
 		return
@@ -157,19 +170,54 @@ func (c *cooldownStore) NoteError(agent, model string, err error) {
 	low := strings.ToLower(msg)
 	kind := ""
 	switch {
-	case strings.Contains(msg, "14018") || strings.Contains(msg, "402") || strings.Contains(low, "quota") || strings.Contains(msg, "额度") || strings.Contains(msg, "余额不足"):
+	// 日额度耗尽（用到头了，当天不再重试）
+	case hasCode(msg, "4011") || hasCode(msg, "4021") ||
+		strings.Contains(low, "今日用量已达上限") || strings.Contains(low, "每日额度") ||
+		strings.Contains(low, "today's limit"):
+		kind = "quota_daily"
+	// 风控：禁止立即重试，要换号
+	case hasCode(msg, "4015") || hasCode(msg, "4010") ||
+		strings.Contains(low, "risk") || strings.Contains(msg, "风险"):
+		kind = "risk"
+	// 已有识别（余额/额度）
+	case strings.Contains(msg, "14018") || strings.Contains(msg, "402") ||
+		strings.Contains(low, "quota") || strings.Contains(msg, "额度") || strings.Contains(msg, "余额不足"):
 		kind = "quota_exhausted"
-	case strings.Contains(msg, "429") || strings.Contains(msg, "6004") || strings.Contains(low, "rate limit") || strings.Contains(msg, "限流") || strings.Contains(msg, "太频繁"):
+	// 排队超时（官方 4050-4052）：短退避
+	case hasCode(msg, "4050") || hasCode(msg, "4051") || hasCode(msg, "4052"):
+		kind = "queue_timeout"
+	// 真限流（官方 4007/3004，以及 HTTP 429 / 模型级 6004 与老文案）
+	case hasCode(msg, "4007") || hasCode(msg, "3004") || hasCode(msg, "429") ||
+		strings.Contains(msg, "6004") || strings.Contains(low, "rate limit") ||
+		strings.Contains(msg, "限流") || strings.Contains(msg, "太频繁") ||
+		hasCode(msg, "11102"):
 		kind = "rate_limit"
 	}
 	if kind == "" {
 		return
 	}
-	e := &Cooldown{Agent: agent, Model: model, Kind: kind, Message: trunc(msg, 200), Until: time.Now().Add(2 * time.Minute)}
+	// 按 kind 定冷却时长：
+	//  - quota_daily：到当天 24:00（次日 00:00）为止（上游就是次日重置）
+	//  - risk：长冷却 10 分钟
+	//  - queue_timeout：30 秒
+	//  - 其它 / 限流：默认 2 分钟（若文案带「将在 yyyy-mm-dd hh:mm:ss 重置」则以它为准）
+	now := time.Now()
+	until := now.Add(2 * time.Minute)
+	switch kind {
+	case "quota_daily":
+		until = nextLocalMidnight(now)
+	case "risk":
+		until = now.Add(10 * time.Minute)
+	case "queue_timeout":
+		until = now.Add(30 * time.Second)
+	}
+	e := &Cooldown{Agent: agent, Model: model, Kind: kind, Message: trunc(msg, 200), Until: until}
 	if m := resetTimeRE.FindString(msg); m != "" {
 		if t, e2 := time.ParseInLocation("2006-01-02 15:04:05", m, softRateResetLoc); e2 == nil {
 			e.ResetAt = t
-			e.Until = t
+			if t.After(now) {
+				e.Until = t
+			}
 		}
 	}
 	c.mu.Lock()
@@ -180,6 +228,61 @@ func (c *cooldownStore) NoteError(agent, model string, err error) {
 		c.m[agent] = byAgent
 	}
 	byAgent[model] = e
+}
+
+// hasCode 判断错误文本里是否含独立错误码 code（前后不是数字）。
+// 例：hasCode(`{"code":4011,"message":"..."}`, "4011") = true；
+// hasCode("model 40110", "4011") = false。
+func hasCode(msg, code string) bool {
+	i := 0
+	for {
+		j := strings.Index(msg[i:], code)
+		if j < 0 {
+			return false
+		}
+		j += i
+		beforeOK := j == 0 || !isDigit(msg[j-1])
+		after := j + len(code)
+		afterOK := after >= len(msg) || !isDigit(msg[after])
+		if beforeOK && afterOK {
+			return true
+		}
+		i = after
+		if i >= len(msg) {
+			return false
+		}
+	}
+}
+
+func isDigit(b byte) bool { return b >= '0' && b <= '9' }
+
+// nextLocalMidnight 返回本地时区下一日的 00:00。
+func nextLocalMidnight(t time.Time) time.Time {
+	y, m, d := t.Date()
+	return time.Date(y, m, d+1, 0, 0, 0, 0, t.Location())
+}
+
+// Find 返回该 agent+model 当前生效的冷却记录（没有返回 nil）。
+//
+// model 为空表示只看账号级（""）的记录。
+func (c *cooldownStore) Find(agent, model string) *Cooldown {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	byAgent := c.m[agent]
+	if byAgent == nil {
+		return nil
+	}
+	now := time.Now()
+	e := byAgent[model]
+	if e == nil {
+		return nil
+	}
+	if now.After(e.Until) && (e.ResetAt.IsZero() || now.After(e.ResetAt)) {
+		delete(byAgent, model)
+		return nil
+	}
+	cc := *e
+	return &cc
 }
 
 // List 返回该 agent 当前未过期的冷却记录。

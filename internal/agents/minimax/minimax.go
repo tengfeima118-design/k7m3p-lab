@@ -355,16 +355,65 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 		return nil, err
 	}
 	out := make([]core.ModelInfo, 0, len(ms))
+	seen := map[string]bool{}
 	for _, x := range ms {
+		// 官方已下线的模型（如 MiniMax-M2.7 2026-11-18 下线）：不再展示。
+		if IsOfficialRetired(x.ID) {
+			continue
+		}
+		seen[x.ID] = true
 		mi := core.ModelInfo{ID: x.ID, Name: x.Name, ContextWindow: int64(x.Context), MaxOutput: int64(x.Output)}
 		// 上游 /models 不返回价格 → 按官方定价页静态映射（见 officialPrice 注释）。
 		if in, outP, ok := officialPrice(x.ID); ok {
 			mi.InputPrice, mi.OutputPrice = in, outP
 			mi.Description = fmt.Sprintf("官方定价 %.2f/%.2f 元每百万 tokens", in, outP)
 		}
+		// 官方中文描述（platform.minimaxi.com/docs/faq/models.md）。
+		if d := OfficialDesc(x.ID); d != "" {
+			mi.Description = strings.TrimSuffix(mi.Description, " ") + " · " + d
+		}
+		// 官方标称上下文 1M，上游 /models 给的是 400000/512000 → 以备注标注，不改上游值。
+		if note := officialCtxNote(x.ID, int64(x.Context)); note != "" {
+			if mi.Description != "" {
+				mi.Description += " · " + note
+			} else {
+				mi.Description = note
+			}
+		}
+		out = append(out, mi)
+	}
+	// 上游 /models 不返回、但官方模型列表里明确存在的模型 → 用官方白名单补齐。
+	// 实测 v7.12：MiniMax-M4-Highspeed / MiniMax-Internal-Model 缺（官方 Available 模型表有）。
+	for _, id := range officialModelOrder {
+		if seen[id] {
+			continue
+		}
+		mi := core.ModelInfo{ID: id, Name: id}
+		if in, outP, ok := officialPrice(id); ok {
+			mi.InputPrice, mi.OutputPrice = in, outP
+			mi.Description = fmt.Sprintf("官方定价 %.2f/%.2f 元每百万 tokens", in, outP)
+		}
+		if d := OfficialDesc(id); d != "" {
+			mi.Description += " · " + d
+		}
+		if cc, ok := officialCtx[id]; ok {
+			mi.Description += " · 官方标称上下文 1M（上游 /models 未返回该模型）"
+			mi.MaxOutput = cc.DefOut
+		}
 		out = append(out, mi)
 	}
 	return out, nil
+}
+
+// officialModelOrder 官方「语言模型-官方模型」列表（顺序同官方模型列表页）。
+// 用于补齐上游 /models 未返回的官方模型。
+var officialModelOrder = []string{
+	"MiniMax-M4",
+	"MiniMax-M4-Highspeed",
+	"MiniMax-Internal-Model",
+	"MiniMax-M3.1-Flash",
+	"MiniMax-M3",
+	"DeepSeek-Flash",
 }
 
 // officialPrice MiniMax 官方语言模型定价（元/百万 tokens），来源：

@@ -144,6 +144,21 @@ func RegisterV1Routes(mux *http.ServeMux, reg *Registry) {
 			writeOpenAIError(w, http.StatusTooManyRequests, "下游 Key 额度已用尽")
 			return
 		}
+		// 本地 in-flight 并发限制（按各家官方 RPM 设的保守值，见 inflight.go）。
+		// 已达上限 → 429，避免把同一账号并发打爆触发上游限流。
+		if !InFlight.AcquireWait(a.ID, 20*time.Second) {
+			writeBusy(w, a.ID)
+			return
+		}
+		defer InFlight.Release(a.ID)
+		// 前置冷却检查：该 agent 的该模型还在冷却里 → 直接 429，别再去打上游。
+		// （口径来自 NoteError 的官方错误码分类：4011 日额度→到次日；4007/3004 限流→2min；
+		//  4015 风控→10min；4050-4052 排队超时→30s。）
+		if cd := Limits.Find(a.ID, model); cd != nil {
+			writeOpenAIError(w, http.StatusTooManyRequests,
+				"冷却中（"+cd.Kind+"）："+cd.Message)
+			return
+		}
 		// 统一请求结构（四家共用；tools 等字段原样透传）
 		creq := ChatRequest{
 			Model: model, Messages: req.Messages, Stream: req.Stream,

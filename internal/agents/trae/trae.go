@@ -460,6 +460,7 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 			out := make([]core.ModelInfo, 0, len(entries))
 			for _, e := range entries {
 				mi := core.ModelInfo{ID: e.ID, Name: firstNonEmpty(e.Display, e.ID)}
+				mi.Name = FixDisplayName(e.ID, mi.Name)
 				mi.ContextWindow = e.ContextWindow
 				mi.Rate = e.Rate
 				// 官方目录没有货币价格，只有倍率（照 trae2api-hub：price 留空不编）。
@@ -477,6 +478,12 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 							mi.Description = fmt.Sprintf("倍率 %.2f", mi.Rate)
 						}
 					}
+				}
+				// 官方公开的积分消耗速度优先于上游（上游 remote 目录对部分模型给 0 或旧值）。
+				// 来源：docs.trae.cn/ide_limited-time-discount-for-builtin-models.md
+				if r, ok := OfficialRate(e.ID); ok {
+					mi.Rate = r
+					mi.Description = fmt.Sprintf("倍率 %.2f（官方消耗速度）", r)
 				}
 				out = append(out, mi)
 			}
