@@ -419,6 +419,16 @@ func (m *MCP) relayTest(ctx context.Context, agent, model, prompt string, stream
 	}
 	res["model"] = model
 	res["stream"] = stream
+	// 冷却 / 并发与 /v1 同口径（MCP relay_test 不能绕过限流闸门）。
+	if cd := Limits.Find(agent, model); cd != nil {
+		res["error"] = "冷却中（" + cd.Kind + "）：" + cd.Message
+		return res
+	}
+	if !InFlight.AcquireWait(agent, inflightMaxWait) {
+		res["error"] = "本地并发已满（按官方 RPM 设的保守上限）"
+		return res
+	}
+	defer InFlight.Release(agent)
 	creq := ChatRequest{
 		Model:    model,
 		Messages: []Message{{Role: "user", Content: prompt}},
@@ -453,6 +463,7 @@ func (m *MCP) relayTest(ctx context.Context, agent, model, prompt string, stream
 		res["elapsed_ms"] = time.Since(start).Milliseconds()
 		if lastErr != nil {
 			res["error"] = lastErr.Error()
+			Limits.NoteError(agent, model, lastErr) // 与 /v1 同口径：失败也要记冷却
 			return res
 		}
 		res["ok"] = true
@@ -462,6 +473,7 @@ func (m *MCP) relayTest(ctx context.Context, agent, model, prompt string, stream
 	if err != nil {
 		res["error"] = err.Error()
 		res["elapsed_ms"] = time.Since(start).Milliseconds()
+		Limits.NoteError(agent, model, err)
 		return res
 	}
 	res["content_chars"] = len(resp.Content)

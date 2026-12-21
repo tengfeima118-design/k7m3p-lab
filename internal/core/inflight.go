@@ -108,6 +108,9 @@ func (t *inflightTable) Snapshot() map[string]map[string]int {
 	return out
 }
 
+// inflightMaxWait 是 AcquireWait 默认等待上限（测试可改小）。
+var inflightMaxWait = 20 * time.Second
+
 // inflightWait 排队等待并发名额（最多等 maxWait，间隔 50ms）。返回是否拿到。
 func (t *inflightTable) AcquireWait(agent string, maxWait time.Duration) bool {
 	if t.Acquire(agent) {

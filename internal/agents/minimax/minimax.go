@@ -398,6 +398,7 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 		}
 		if cc, ok := officialCtx[id]; ok {
 			mi.Description += " · 官方标称上下文 1M（上游 /models 未返回该模型）"
+			mi.ContextWindow = cc.Context
 			mi.MaxOutput = cc.DefOut
 		}
 		out = append(out, mi)

@@ -146,7 +146,7 @@ func RegisterV1Routes(mux *http.ServeMux, reg *Registry) {
 		}
 		// 本地 in-flight 并发限制（按各家官方 RPM 设的保守值，见 inflight.go）。
 		// 已达上限 → 429，避免把同一账号并发打爆触发上游限流。
-		if !InFlight.AcquireWait(a.ID, 20*time.Second) {
+		if !InFlight.AcquireWait(a.ID, inflightMaxWait) {
 			writeBusy(w, a.ID)
 			return
 		}
