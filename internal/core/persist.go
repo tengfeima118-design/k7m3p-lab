@@ -21,6 +21,11 @@ func SetStatsDir(dir string) {
 	persistMu.Lock()
 	statsDir = dir
 	persistMu.Unlock()
+	// 换目录后旧的按天内存缓存不再属于新目录 —— 必须清掉，
+	// 否则下一次 recordUsage 会把旧缓存写进新目录（测试之间会互相污染）。
+	statsFilesMu.Lock()
+	statsDirty = map[string]*usageDay{}
+	statsFilesMu.Unlock()
 }
 
 func usageFilePath(day string) string {

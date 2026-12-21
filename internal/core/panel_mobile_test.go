@@ -5,24 +5,19 @@ import (
 	"testing"
 )
 
-// TestPanelMobileNoHorizontalScroll 断言「本机不用左右滑」的关键改动在位。
+// TestPanelMobileNoHorizontalScroll 断言 <640px 的卡片化 CSS 仍在（真窄屏时可用）。
 //
-// 依据 2026-12-21 用户反馈：面板一打开看不到重要信息、必须左右滑才看得全。
-// 修法：≤640px 表格改成卡片（td 用 data-label 做标签）+ 去掉 min-width 强制。
+// 2026-12-21 晚：用户反馈「账号池卡片信息看不全，改回原来的表格」→ 账号表已去掉
+// data-label（回到表格样式）；CSS 保留（其它带 data-label 的表仍能卡片化）。
 func TestPanelMobileNoHorizontalScroll(t *testing.T) {
 	h := panelHTML
 	for _, want := range []string{
-		`data-label="账号"`,
-		`data-label="状态"`,
-		`data-label="积分"`,
-		`data-label="用量"`,
-		`data-label="操作"`,
 		"table.acc:has(td[data-label]) > thead { display: none; }",
 		"grid-template-columns: 1fr 1fr",
 		"@media (max-width: 640px)",
 	} {
 		if !strings.Contains(h, want) {
-			t.Errorf("面板缺卡片化必需片段: %s", want)
+			t.Errorf("面板缺卡片化 CSS: %s", want)
 		}
 	}
 }
@@ -72,7 +67,7 @@ func TestPanelHomeShowsAgentBalances(t *testing.T) {
 
 // TestPanelUsageByModel 用量页要能看每个模型用了多少 token。
 func TestPanelUsageByModel(t *testing.T) {
-	for _, w := range []string{`id="usageModelBody"`, "按模型用量", "today_models", "fmtTok("} {
+	for _, w := range []string{`id="usageModelBody"`, `data-dim="model"`, "today_models", "fmtTok(", "usDimHead"} {
 		if !strings.Contains(panelHTML, w) {
 			t.Errorf("用量页缺按模型: %s", w)
 		}
@@ -88,11 +83,33 @@ func TestPanelBalHistTodayGain(t *testing.T) {
 	}
 }
 
-// TestPanelModelsPriceAndCard 模型与档位要显示价格/上下文/描述，且窄屏卡片化。
+// TestPanelModelsPriceAndCard 模型与档位要显示价格/上下文/描述，且列按数据动态显隐。
 func TestPanelModelsPriceAndCard(t *testing.T) {
-	for _, w := range []string{"<th>输入价</th>", "<th>输出价</th>", `data-label="上下文"`, `data-label="说明"`, `data-label="模型 id"`} {
+	for _, w := range []string{"<th>输入价</th>", "<th>输出价</th>", `id="mdlHead"`, "mdl-desc-col", "price_asc"} {
 		if !strings.Contains(panelHTML, w) {
 			t.Errorf("模型表缺: %s", w)
 		}
+	}
+}
+
+// TestPanelModelsDynamicCols 模型表列要随数据动态显隐（全空列不占地方）。
+func TestPanelModelsDynamicCols(t *testing.T) {
+	for _, w := range []string{"anyPrice", "anyRate", "anyOut", "cols.filter"} {
+		if !strings.Contains(panelHTML, w) {
+			t.Errorf("模型表缺动态列逻辑: %s", w)
+		}
+	}
+}
+
+// TestPanelAccountsTableRestored 账号池表格改回原样（非 data-label 卡片）。
+func TestPanelAccountsTableRestored(t *testing.T) {
+	if strings.Contains(panelHTML, `data-label="账号"`) {
+		t.Error("账号池表格应改回原表格样式（不应再用 data-label 卡片）")
+	}
+	if !strings.Contains(panelHTML, `id="sAgents"`) || !strings.Contains(panelHTML, `id="sGain"`) {
+		t.Error("账号池 KPI 应保留 已登录家数 / 今日净获得")
+	}
+	if !strings.Contains(panelHTML, `id="agentBal"`) {
+		t.Error("各 agent 余额卡应保留")
 	}
 }
