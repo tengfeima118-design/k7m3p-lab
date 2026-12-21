@@ -444,6 +444,7 @@ func (m *MCP) relayTest(ctx context.Context, agent, model, prompt string, stream
 		var chunks, content, reasoning int
 		var ttfb time.Duration
 		var lastErr error
+		var us Usage
 		err := st.ChatStream(ctx, creq, func(c Chunk) error {
 			if chunks == 0 && ttfb == 0 {
 				ttfb = time.Since(start)
@@ -451,6 +452,9 @@ func (m *MCP) relayTest(ctx context.Context, agent, model, prompt string, stream
 			chunks++
 			content += len(c.Content)
 			reasoning += len(c.Reasoning)
+			if c.Usage != nil {
+				us = *c.Usage
+			}
 			return nil
 		})
 		if err != nil {
@@ -464,9 +468,11 @@ func (m *MCP) relayTest(ctx context.Context, agent, model, prompt string, stream
 		if lastErr != nil {
 			res["error"] = lastErr.Error()
 			Limits.NoteError(agent, model, lastErr) // 与 /v1 同口径：失败也要记冷却
+			Stats.RecordModel(agent, model, "mcp_relay", us, lastErr)
 			return res
 		}
 		res["ok"] = true
+		Stats.RecordModel(agent, model, "mcp_relay", us, nil)
 		return res
 	}
 	resp, err := rel.Chat(ctx, creq)
@@ -474,8 +480,10 @@ func (m *MCP) relayTest(ctx context.Context, agent, model, prompt string, stream
 		res["error"] = err.Error()
 		res["elapsed_ms"] = time.Since(start).Milliseconds()
 		Limits.NoteError(agent, model, err)
+		Stats.RecordModel(agent, model, "mcp_relay", Usage{}, err)
 		return res
 	}
+	Stats.RecordModel(agent, model, "mcp_relay", resp.Usage, nil)
 	res["content_chars"] = len(resp.Content)
 	res["content_head"] = truncateHead(resp.Content, 200)
 	res["elapsed_ms"] = time.Since(start).Milliseconds()

@@ -58,7 +58,7 @@ func (f *fakeRelay) ModelDiag(ctx context.Context) (any, error) {
 }
 
 func newMCPWithFake(fr *fakeRelay) (*MCP, *Registry) {
-	ag := NewAgent("trae", "Trae", "trae:")
+	ag := NewAgent("traetest", "TraeTest", "traetest:")
 	ag.SetRelay(fr)
 	reg := NewRegistry()
 	reg.Register(ag)
@@ -101,7 +101,7 @@ func TestMCPModelsToolFilterAndError(t *testing.T) {
 	fr := &fakeRelay{}
 	m, _ := newMCPWithFake(fr)
 	// 没给模型列表（空）→ count=0 不算错
-	txt, _ := m.callTool("models", json.RawMessage(`{"agent":"trae"}`))
+	txt, _ := m.callTool("models", json.RawMessage(`{"agent":"traetest"}`))
 	if !strings.Contains(txt, `"count":0`) {
 		t.Errorf("空模型列表应 count=0: %s", txt)
 	}
@@ -153,7 +153,7 @@ func (p *plainRelay) Chat(ctx context.Context, req ChatRequest) (ChatResponse, e
 func TestMCPRelayTestStream(t *testing.T) {
 	fr := &fakeRelay{models: []ModelInfo{{ID: "kimi-k3"}}}
 	m, _ := newMCPWithFake(fr)
-	txt, isErr := m.callTool("relay_test", json.RawMessage(`{"agent":"trae"}`))
+	txt, isErr := m.callTool("relay_test", json.RawMessage(`{"agent":"traetest"}`))
 	if isErr {
 		t.Fatalf("relay_test 不应报错: %s", txt)
 	}
@@ -185,7 +185,7 @@ func TestMCPRelayTestStream(t *testing.T) {
 func TestMCPRelayTestNonStream(t *testing.T) {
 	fr := &fakeRelay{models: []ModelInfo{{ID: "kimi-k3"}}}
 	m, _ := newMCPWithFake(fr)
-	txt, _ := m.callTool("relay_test", json.RawMessage(`{"agent":"trae","stream":false,"prompt":"ping"}`))
+	txt, _ := m.callTool("relay_test", json.RawMessage(`{"agent":"traetest","stream":false,"prompt":"ping"}`))
 	var got map[string]any
 	if err := json.Unmarshal([]byte(txt), &got); err != nil {
 		t.Fatal(err)
@@ -212,7 +212,7 @@ func TestMCPRelayTestErrors(t *testing.T) {
 	// 流内报错 → ok=false 且带 error
 	fr2 := &fakeRelay{models: []ModelInfo{{ID: "m"}}, streamErr: errString("boom")}
 	m2, _ := newMCPWithFake(fr2)
-	txt2, _ := m2.callTool("relay_test", json.RawMessage(`{"agent":"trae"}`))
+	txt2, _ := m2.callTool("relay_test", json.RawMessage(`{"agent":"traetest"}`))
 	var got map[string]any
 	_ = json.Unmarshal([]byte(txt2), &got)
 	if got["ok"] != false {
@@ -274,3 +274,18 @@ func TestMCPRelayTestRespectsInFlight(t *testing.T) {
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+// TestMCPRelayTestRecordsUsage relay_test 要把用量记进统计（按模型维度）。
+func TestMCPRelayTestRecordsUsage(t *testing.T) {
+	dir := t.TempDir()
+	oldDir := statsDir
+	SetStatsDir(dir)
+	defer SetStatsDir(oldDir)
+
+	fr := &fakeRelay{models: []ModelInfo{{ID: "muse"}}}
+	m, _ := newMCPWithFake(fr)
+	_, _ = m.callTool("relay_test", json.RawMessage(`{"agent":"traetest"}`))
+	if st := UsageDayModels("")[ModelKey("traetest", "muse")]; st == nil || st.Requests < 1 {
+		t.Fatalf("relay_test 应记按模型用量，得到 %+v", UsageDayModels(""))
+	}
+}
