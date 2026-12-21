@@ -463,6 +463,9 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 				mi.Name = FixDisplayName(e.ID, mi.Name)
 				mi.ContextWindow = e.ContextWindow
 				mi.Rate = e.Rate
+				mi.Thinking = e.Thinking
+				mi.Efforts = e.Efforts
+				mi.DefaultEffort = e.DefaultEffort
 				// 官方目录没有货币价格，只有倍率（照 trae2api-hub：price 留空不编）。
 				if e.Rate > 0 {
 					mi.Description = fmt.Sprintf("倍率 %.2f", e.Rate)

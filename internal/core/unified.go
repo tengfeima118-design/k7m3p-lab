@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -129,9 +130,84 @@ func RegisterUnifiedRoutes(mux *http.ServeMux, reg *Registry) {
 				t.CompTokens += st.CompTokens
 			}
 		}
+
+		// 时间窗口（照 wb2api：from/to 显式区间，hours 滚动窗口，hours=0 全部历史；
+		// 都不给 = 近 72 小时，与 wb2api 缺省一致）。统计按天文件聚合，
+		// 所以窗口边界落到「本地日」：整天的数据要么全算要么全不算。
+		q := r.URL.Query()
+		now := time.Now()
+		from := parseUsageTime(q.Get("from"))
+		to := parseUsageTime(q.Get("to"))
+		if from.IsZero() && to.IsZero() {
+			hours := 72
+			if v := q.Get("hours"); v != "" {
+				if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+					hours = n
+				}
+			}
+			if hours > 0 {
+				from = now.Add(-time.Duration(hours) * time.Hour)
+			}
+		}
+		var winDays []string
+		for _, d := range days {
+			t, err := time.ParseInLocation("2006-01-02", d, time.Local)
+			if err != nil {
+				continue
+			}
+			if !from.IsZero() && t.Add(24*time.Hour).Before(from) {
+				continue
+			}
+			if !to.IsZero() && t.After(to) {
+				continue
+			}
+			winDays = append(winDays, d)
+		}
+		byAgent := map[string]*AgentStats{}
+		byModel := map[string]*AgentStats{}
+		series := []map[string]any{}
+		for i := len(winDays) - 1; i >= 0; i-- {
+			d := winDays[i]
+			p, c, rq := int64(0), int64(0), int64(0)
+			for agent, st := range UsageDay(d) {
+				t := byAgent[agent]
+				if t == nil {
+					t = &AgentStats{}
+					byAgent[agent] = t
+				}
+				t.Requests += st.Requests
+				t.OK += st.OK
+				t.Errors += st.Errors
+				t.PromptTokens += st.PromptTokens
+				t.CompTokens += st.CompTokens
+				p += st.PromptTokens
+				c += st.CompTokens
+				rq += st.Requests
+			}
+			for k, st := range UsageDayModels(d) {
+				t := byModel[k]
+				if t == nil {
+					t = &AgentStats{}
+					byModel[k] = t
+				}
+				t.Requests += st.Requests
+				t.OK += st.OK
+				t.Errors += st.Errors
+				t.PromptTokens += st.PromptTokens
+				t.CompTokens += st.CompTokens
+			}
+			series = append(series, map[string]any{
+				"day": d, "prompt": p, "completion": c,
+				"total": p + c, "requests": rq,
+			})
+		}
+
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": true, "today": today, "total": total, "days": days,
 			"today_models": UsageDayModels(""), "models": usageModelsTotal(days),
+			"window_days": winDays, "by_account": byAgent, "by_model": byModel,
+			"series": series, "buckets": len(winDays),
+			"window_from": from, "window_to": to,
 		})
 	})
 
@@ -198,7 +274,10 @@ func RegisterUnifiedRoutes(mux *http.ServeMux, reg *Registry) {
 					"context_window": m.ContextWindow, "max_output": m.MaxOutput,
 					"description": m.Description,
 					"input_price": m.InputPrice, "output_price": m.OutputPrice,
-					"rate": m.Rate,
+					"rate":           m.Rate,
+					"thinking":       m.Thinking,
+					"efforts":        m.Efforts,
+					"default_effort": m.DefaultEffort,
 				})
 			}
 		}
@@ -306,6 +385,31 @@ func RegisterAccessRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
+}
+
+// parseUsageTime 解析时间查询参数：unix 秒/毫秒 或 RFC3339（照 wb2api 的
+// parseTimeParam）。空串与非法值返零值 = 该侧不设界。
+func parseUsageTime(v string) time.Time {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return time.Time{}
+	}
+	if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+		if n <= 0 {
+			return time.Time{}
+		}
+		if n > 1e12 {
+			return time.UnixMilli(n)
+		}
+		return time.Unix(n, 0)
+	}
+	if t, err := time.Parse(time.RFC3339, v); err == nil {
+		return t
+	}
+	if t, err := time.ParseInLocation("2006-01-02", v, time.Local); err == nil {
+		return t
+	}
+	return time.Time{}
 }
 
 // usageModelsTotal 汇总所有天的按模型用量（key: agent|model）。

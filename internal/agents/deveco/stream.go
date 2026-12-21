@@ -32,11 +32,25 @@ func (m *Module) ChatStream(ctx context.Context, req core.ChatRequest, emit func
 	for _, mm := range req.Messages {
 		role := mm.Role
 		switch role {
-		case "system", "assistant", "user":
+		case "system", "assistant", "user", "tool":
 		default:
 			role = "user"
 		}
-		msgs = append(msgs, map[string]any{"role": role, "content": mm.Content})
+		msg := map[string]any{"role": role, "content": mm.Content}
+		// tools 场景透传：assistant 的 tool_calls、tool 消息的 tool_call_id/name。
+		if len(mm.ToolCalls) > 0 {
+			var tcs any
+			if json.Unmarshal(mm.ToolCalls, &tcs) == nil {
+				msg["tool_calls"] = tcs
+			}
+		}
+		if mm.ToolCallID != "" {
+			msg["tool_call_id"] = mm.ToolCallID
+		}
+		if mm.Name != "" {
+			msg["name"] = mm.Name
+		}
+		msgs = append(msgs, msg)
 	}
 	payload := map[string]any{"model": model, "messages": msgs, "stream": true}
 	if req.MaxTokens > 0 {
@@ -47,6 +61,20 @@ func (m *Module) ChatStream(ctx context.Context, req core.ChatRequest, emit func
 	}
 	if req.TopP != nil {
 		payload["top_p"] = *req.TopP
+	}
+	// tools 透传：之前完全没转发 → 上游不知道客户端给了 tools，就用自己的内置
+	// 工具名（list_files 等）并输出 <tool_call> 文本，客户端读不懂就「回一句就停」。
+	if len(req.Tools) > 0 {
+		var tools any
+		if json.Unmarshal(req.Tools, &tools) == nil {
+			payload["tools"] = tools
+		}
+		if len(req.ToolChoice) > 0 {
+			var tc any
+			if json.Unmarshal(req.ToolChoice, &tc) == nil {
+				payload["tool_choice"] = tc
+			}
+		}
 	}
 	body, _ := json.Marshal(payload)
 

@@ -42,6 +42,11 @@ type ModelListEntry struct {
 	ContextWindow int64
 	Rate          float64
 	Enabled       bool
+	// Thinking 是否支持思考；Efforts 可选档位；DefaultEffort 默认档位。
+	// 来源：官方目录的 reasoning_effort_config（support_thinking/options/default_level）。
+	Thinking      bool
+	Efforts       []string
+	DefaultEffort string
 }
 
 // modelListFns 是远端目录请求的分组（与官方 UI 的 chat 面一致，
@@ -325,6 +330,28 @@ func parseModelListEntry(m map[string]any) (ModelListEntry, bool) {
 	}
 	if v, ok := m["selectable"].(bool); ok && !v {
 		e.Enabled = false
+	}
+	// 思考档位（官方目录 reasoning_effort_config）：
+	//   {"support_thinking":true,"options":["light","high","extra_high"],"default_level":"extra_high"}
+	// 实测（2026-12-21）remote 目录里 kimi-k3 / Doubao-Seed-Code 等有此字段，部分模型为 null。
+	if rec, ok := m["reasoning_effort_config"].(map[string]any); ok && rec != nil {
+		if v, ok := rec["support_thinking"].(bool); ok {
+			e.Thinking = v
+		}
+		if opts, ok := rec["options"].([]any); ok {
+			for _, o := range opts {
+				if s, ok := o.(string); ok && s != "" {
+					e.Efforts = append(e.Efforts, s)
+				}
+			}
+		}
+		e.DefaultEffort = asStr(rec["default_level"])
+	}
+	// 有的模型只在顶层 thinking_enable 里表达（布尔）。
+	if !e.Thinking {
+		if v, ok := m["thinking_enable"].(bool); ok && v {
+			e.Thinking = true
+		}
 	}
 	return e, true
 }

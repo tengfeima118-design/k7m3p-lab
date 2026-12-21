@@ -58,6 +58,12 @@ type Module struct {
 	mu     sync.Mutex
 	login  *loginSession
 	fileMu sync.Mutex // 串行化 accounts.json 的读-改-写（apiHeaders/ensureToken/登录并发）
+
+	// 模型目录缓存（实测 /codeGenie/modelConfig 单次 10s 级；面板每次进页都查会把
+	// 页面拖成 10s 白屏。与 trae 同口径：30 分钟有效，失败不缓存）。
+	mdlMu    sync.Mutex
+	mdlCache []core.ModelInfo
+	mdlAt    time.Time
 }
 
 func New(accountsFile string) *Module {
@@ -549,7 +555,17 @@ func num(v any) (float64, bool) {
 
 // ===== 模型目录 =====
 
+const devecoModelsTTL = 30 * time.Minute
+
 func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
+	m.mdlMu.Lock()
+	if len(m.mdlCache) > 0 && time.Since(m.mdlAt) < devecoModelsTTL {
+		c := m.mdlCache
+		m.mdlMu.Unlock()
+		return c, nil
+	}
+	m.mdlMu.Unlock()
+
 	acc := m.pick()
 	if acc == nil {
 		return nil, errors.New("deveco 没有账号（请先登录）")
@@ -601,6 +617,9 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 	if len(models) == 0 {
 		return nil, errors.New("deveco: modelConfig 未返回任何模型（可能需要实名/中国区账号）")
 	}
+	m.mdlMu.Lock()
+	m.mdlCache, m.mdlAt = models, time.Now()
+	m.mdlMu.Unlock()
 	return models, nil
 }
 
@@ -620,13 +639,48 @@ func (m *Module) Chat(ctx context.Context, req core.ChatRequest) (core.ChatRespo
 	for _, mm := range req.Messages {
 		role := mm.Role
 		switch role {
-		case "system", "assistant", "user":
+		case "system", "assistant", "user", "tool":
 		default:
 			role = "user"
 		}
-		msgs = append(msgs, map[string]any{"role": role, "content": mm.Content})
+		msg := map[string]any{"role": role, "content": mm.Content}
+		if len(mm.ToolCalls) > 0 {
+			var tcs any
+			if json.Unmarshal(mm.ToolCalls, &tcs) == nil {
+				msg["tool_calls"] = tcs
+			}
+		}
+		if mm.ToolCallID != "" {
+			msg["tool_call_id"] = mm.ToolCallID
+		}
+		if mm.Name != "" {
+			msg["name"] = mm.Name
+		}
+		msgs = append(msgs, msg)
 	}
-	payload, _ := json.Marshal(map[string]any{"model": model, "messages": msgs, "stream": true})
+	payloadMap := map[string]any{"model": model, "messages": msgs, "stream": true}
+	if len(req.Tools) > 0 {
+		var tools any
+		if json.Unmarshal(req.Tools, &tools) == nil {
+			payloadMap["tools"] = tools
+		}
+		if len(req.ToolChoice) > 0 {
+			var tc any
+			if json.Unmarshal(req.ToolChoice, &tc) == nil {
+				payloadMap["tool_choice"] = tc
+			}
+		}
+	}
+	if req.MaxTokens > 0 {
+		payloadMap["max_tokens"] = req.MaxTokens
+	}
+	if req.Temperature != nil {
+		payloadMap["temperature"] = *req.Temperature
+	}
+	if req.TopP != nil {
+		payloadMap["top_p"] = *req.TopP
+	}
+	payload, _ := json.Marshal(payloadMap)
 	h := m.apiHeaders(acc, tok)
 	h.Set("Accept", "text/event-stream")
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, maasBase+"/chat/completions", bytes.NewReader(payload))

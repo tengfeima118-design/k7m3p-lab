@@ -39,6 +39,11 @@ type Module struct {
 
 	mu       sync.Mutex
 	sessions map[string]*DeviceSession
+
+	// 模型目录缓存：上游 /models 每次都要打网络，面板每次进页都查会白屏。
+	mdlMu    sync.Mutex
+	mdlCache []core.ModelInfo
+	mdlAt    time.Time
 }
 
 func NewModule(accountsFile string) *Module {
@@ -344,7 +349,17 @@ func (m *Module) Balance(ctx context.Context) (core.Balance, error) {
 
 // ===== 反代 =====
 
+const minimaxModelsTTL = 30 * time.Minute
+
 func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
+	m.mdlMu.Lock()
+	if len(m.mdlCache) > 0 && time.Since(m.mdlAt) < minimaxModelsTTL {
+		c := m.mdlCache
+		m.mdlMu.Unlock()
+		return c, nil
+	}
+	m.mdlMu.Unlock()
+
 	acc := m.pick("")
 	if acc == nil {
 		return nil, errors.New("minimax 没有账号（请先登录）")
@@ -403,6 +418,9 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 		}
 		out = append(out, mi)
 	}
+	m.mdlMu.Lock()
+	m.mdlCache, m.mdlAt = out, time.Now()
+	m.mdlMu.Unlock()
 	return out, nil
 }
 

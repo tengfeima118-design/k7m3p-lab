@@ -159,6 +159,33 @@ func mcpTools() []map[string]any {
 			},
 			"required": []string{"agent"},
 		}},
+		{"name": "http_probe", "description": "用某家 agent 的真实 token 打任意上游端点，返回状态码/响应头/响应体（找正确反代方法，不猜）", "inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"agent":      map[string]any{"type": "string", "description": "trae/minimax/workbuddy/deveco"},
+				"method":     map[string]any{"type": "string", "description": "GET/POST/... 默认 GET"},
+				"path":       map[string]any{"type": "string", "description": "路径（或完整 URL）；相对路径拼在 agent 的 base 上"},
+				"base":       map[string]any{"type": "string", "description": "覆盖 base（可选）"},
+				"headers":    map[string]any{"type": "object", "description": "额外/覆盖请求头"},
+				"body":       map[string]any{"type": "string", "description": "请求体字符串（JSON）"},
+				"timeout_ms": map[string]any{"type": "integer", "description": "超时（默认 30000）"},
+				"max_body":   map[string]any{"type": "integer", "description": "返回体最多字节（默认 4000）"},
+			},
+			"required": []string{"agent", "path"},
+		}},
+		{"name": "relay_tooltest", "description": "带 tools 的多轮 tool-call 检验：每轮返回首块耗时 / 是否出现 tool_calls / finish_reason，判断能不能跑长任务", "inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"agent":  map[string]any{"type": "string", "description": "trae/minimax/workbuddy/deveco"},
+				"model":  map[string]any{"type": "string", "description": "模型 id；不传=该家第一个"},
+				"prompt": map[string]any{"type": "string", "description": "提示词"},
+				"rounds": map[string]any{"type": "integer", "description": "最多几轮（默认 2，最大 4）"},
+				"stream": map[string]any{"type": "boolean"},
+			},
+			"required": []string{"agent"},
+		}},
+		{"name": "panel_probe", "description": "检查面板接口口径：用量窗口 / 模型目录与思考档位 / 积分构成最近到期", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
+		{"name": "checkall", "description": "一次检查全部问题：status+accounts+balances+limits+models+model_diag+panel_probe+最近日志（不跑反代、不改状态）", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
 		{"name": "checkin", "description": "执行今日签到（每家调一次；今天已签到成功的 agent 自动跳过）。可选 agent 只签一家", "inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -235,6 +262,31 @@ func (m *MCP) callTool(name string, args json.RawMessage) (string, bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		return jsonText(m.relayTest(ctx, a.Agent, a.Model, a.Prompt, a.Stream)), false
+	case "http_probe":
+		var a httpProbeArgs
+		_ = json.Unmarshal(args, &a)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		return jsonText(m.httpProbe(ctx, a)), false
+	case "relay_tooltest":
+		var a relayToolTestArgs
+		_ = json.Unmarshal(args, &a)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		return jsonText(m.relayToolTest(ctx, a)), false
+	case "panel_probe":
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		return jsonText(m.panelProbe(ctx)), false
+	case "checkall":
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		return jsonText(map[string]any{
+			"ok": true, "status": m.status(), "accounts": m.accounts(),
+			"balances": m.balances(), "limits": m.limits(),
+			"model_diag": m.modelDiag(ctx, ""), "panel_probe": m.panelProbe(ctx),
+			"logs": RecentLogs(30),
+		}), false
 	case "checkin":
 		var a struct {
 			Agent string `json:"agent"`

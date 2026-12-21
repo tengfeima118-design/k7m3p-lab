@@ -65,11 +65,25 @@ func TestPanelHomeShowsAgentBalances(t *testing.T) {
 	}
 }
 
-// TestPanelUsageByModel 用量页要能看每个模型用了多少 token。
+// TestPanelUsageByModel 用量页要能看每个模型用了多少 token（照 wb2api：总览 +
+// 时间范围切换 + 模型下拉）。
 func TestPanelUsageByModel(t *testing.T) {
-	for _, w := range []string{`id="usageModelBody"`, `data-dim="model"`, "today_models", "fmtTok(", "usDimHead"} {
+	for _, w := range []string{`id="usageModelBody"`, `data-dim="model"`, "by_model", "fmtTok(", "usDimHead"} {
 		if !strings.Contains(panelHTML, w) {
 			t.Errorf("用量页缺按模型: %s", w)
+		}
+	}
+}
+
+// TestPanelUsageTimeRange 时间范围控件（照 wb2api trange）与模型下拉必须在。
+func TestPanelUsageTimeRange(t *testing.T) {
+	for _, w := range []string{
+		`id="usRange"`, "TRANGE_PRESETS", "function trangeQuery", "function trangeLabel",
+		`id="usModel"`, "全部模型", "usModelSel",
+		"window_days", "by_account",
+	} {
+		if !strings.Contains(panelHTML, w) {
+			t.Errorf("用量总览缺 wb2api 口径: %s", w)
 		}
 	}
 }
@@ -83,20 +97,33 @@ func TestPanelBalHistTodayGain(t *testing.T) {
 	}
 }
 
-// TestPanelModelsPriceAndCard 模型与档位要显示价格/上下文/描述，且列按数据动态显隐。
+// TestPanelModelsPriceAndCard 模型与档位要显示价格/上下文/描述，本机 360px 不横滑。
 func TestPanelModelsPriceAndCard(t *testing.T) {
-	for _, w := range []string{"<th>输入价</th>", "<th>输出价</th>", `id="mdlHead"`, "mdl-desc-col", "price_asc"} {
+	for _, w := range []string{`id="mdlHead"`, "mdl-desc-col", "price_asc", "mdl-r1", "mdl-r2"} {
 		if !strings.Contains(panelHTML, w) {
 			t.Errorf("模型表缺: %s", w)
 		}
 	}
+	// 模型表合并列：不再有 9 列宽表头
+	if strings.Contains(panelHTML, `<th>输入价</th>`) {
+		t.Error("模型表应已合并为「价格 / 倍率」，不应再有独立输入价列")
+	}
 }
 
-// TestPanelModelsDynamicCols 模型表列要随数据动态显隐（全空列不占地方）。
+// TestPanelModelsDynamicCols 思考档位列只在该列有数据时出现（全空列不占地方）。
 func TestPanelModelsDynamicCols(t *testing.T) {
-	for _, w := range []string{"anyPrice", "anyRate", "anyOut", "cols.filter"} {
+	for _, w := range []string{"anyThink", "m.thinking", "m.efforts", "default_effort"} {
 		if !strings.Contains(panelHTML, w) {
-			t.Errorf("模型表缺动态列逻辑: %s", w)
+			t.Errorf("模型表缺思考档位: %s", w)
+		}
+	}
+}
+
+// TestPanelPackagesNearExpiry 积分构成卡片要显示「最近到期」的积分与剩余时间。
+func TestPanelPackagesNearExpiry(t *testing.T) {
+	for _, w := range []string{"pk-near", "最近到期", "天后过期"} {
+		if !strings.Contains(panelHTML, w) {
+			t.Errorf("积分构成卡片缺最近到期: %s", w)
 		}
 	}
 }

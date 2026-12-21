@@ -405,6 +405,15 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .uschart-hd .sw-c { background: var(--ok); }
   .uschart-hd .sw-t { background: var(--warn); }
   .uschart-body { padding: 8px 10px 4px; }
+  /* 用量时序柱（按天，prompt 在下 / completion 在上） */
+  .usbars { display: flex; align-items: flex-end; gap: 6px; overflow-x: auto; padding: 4px 2px 2px; }
+  .usbar-col { flex: 0 0 auto; width: 42px; display: flex; flex-direction: column; align-items: center; gap: 3px; }
+  .usbar-stack { width: 100%; height: 110px; display: flex; flex-direction: column-reverse; gap: 1px; }
+  .usbar-stack i { display: block; border-radius: 2px; }
+  .usbar-stack i.p { background: var(--accent); }
+  .usbar-stack i.c { background: var(--ok); }
+  .usbar-col .tk { color: var(--ink-3); font: 10px var(--mono); }
+
   .uschart-body svg { display: block; width: 100%; height: auto; }
   .uschart-body .ax { stroke: var(--line); stroke-width: 1; }
   .uschart-body .gl { stroke: var(--line-soft); stroke-width: 1; stroke-dasharray: 2 3; opacity: .75; }
@@ -429,9 +438,20 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 
   /* ── 积分构成 ───────────────────────────────────────────────── */
   /* 模型表：说明列给足够宽度（之前被挤得只有一半，长文本折很多行） */
-  .mdl-desc-col { width: auto; min-width: 280px; white-space: normal; word-break: break-word; }
-  #mdlTbl { table-layout: auto; }
+  .mdl-desc-col { width: auto; white-space: normal; word-break: break-word; }
+  /* 模型表：本机 360px 也要能直接看全（合并列 + 说明独占一行，不再横滑） */
+  #mdlTbl { table-layout: auto; min-width: 0; width: 100%; }
+  #mdlTbl td, #mdlTbl th { padding: 7px 8px; }
   #mdlTbl td.mdl-desc-col { max-width: none; }
+  #mdlTbl tr.mdl-r1 > td { border-bottom: 0; padding-bottom: 2px; }
+  #mdlTbl tr.mdl-r2 > td { border-top: 0; padding-top: 0; font-size: 11.5px; line-height: 1.5; }
+  #mdlTbl td.mdl-model b { font-size: 13px; }
+  #mdlTbl td.mdl-model .note { font-size: 11px; color: var(--ink-3); word-break: break-all; }
+  #mdlTbl .tag { font-size: 10.5px; padding: 1px 5px; }
+  @media (max-width: 480px) {
+    #mdlTbl td, #mdlTbl th { padding: 6px 5px; font-size: 12px; }
+    #mdlTbl td.mdl-model b { font-size: 12.5px; }
+  }
 
   /* ── 各 agent 余额卡（首页第一屏）── */
   .agent-bal { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
@@ -454,6 +474,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
     margin-top: 8px; background: var(--surface-2); }
   .pk-card .mixbar i { display: block; height: 100%; }
   .pk-card .err { color: var(--warn); font-size: 12px; }
+  .pk-card .pk-near { font-size: 11.5px; color: var(--ink-2); margin-top: 4px; font-variant-numeric: tabular-nums; }
   .pk-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 7px;
     font-size: 11px; color: var(--ink-3); }
   .pk-legend span { display: flex; align-items: center; gap: 5px; }
@@ -1030,10 +1051,14 @@ pre.gwlog{margin:0;padding:14px 17px;font:11.5px/1.5 var(--mono);white-space:pre
   </section>
 
   <section class="view" id="view-usage" hidden>
-    <div class="box"><header><h3>用量<span class="hint">经本网关的请求（按模型 / 按账号）</span></h3><span class="grow"></span><span class="note" id="usageSummary"></span><button class="xs" id="btnUsage">刷新</button></header>
+    <div class="box"><header><h3>用量总览<span class="hint">经本网关的请求</span></h3><span class="grow"></span>
+      <select id="usModel" class="xs" aria-label="选择模型" style="max-width:150px"><option value="">全部模型</option></select>
+      <span class="note" id="usageSummary"></span>
+      <span class="trange" id="usRange"></span>
+      <button class="xs" id="btnUsage">刷新</button></header>
       <div class="pad"><div class="kpis k4" id="usStats"></div></div>
       <div class="pad">
-        <div class="uschart"><div class="uschart-hd"><span class="lb">Token 时序</span><span class="grow"></span><span class="legend"><i class="sw sw-p"></i>prompt<i class="sw sw-c"></i>completion</span></div><div id="usChart" class="uschart-body"></div></div>
+        <div class="uschart"><div class="uschart-hd"><span class="lb">Token 时序（按天）</span><span class="grow"></span><span class="legend"><i class="sw sw-p"></i>prompt<i class="sw sw-c"></i>completion</span></div><div id="usChart" class="uschart-body"></div></div>
       </div>
     </div>
     <div class="box"><header><h3>用量明细</h3>
@@ -1077,7 +1102,7 @@ pre.gwlog{margin:0;padding:14px 17px;font:11.5px/1.5 var(--mono);white-space:pre
       <select id="mdlAgent" class="xs"><option value="">全部 agent</option><option value="workbuddy">workbuddy</option><option value="trae">trae</option><option value="minimax">minimax</option><option value="deveco">deveco</option></select>
       <select id="mdlSort" class="xs"><option value="price_asc" selected>价格 ↑ 低到高</option><option value="rate_asc">倍率 ↑ 便宜在前</option><option value="rate_desc">倍率 ↓ 贵在前</option><option value="ctx_desc">上下文 ↓</option></select>
       <input id="mdlQ" placeholder="搜索模型"><button class="xs" id="btnModels">刷新</button></header>
-      <div class="tbl-wrap"><table class="acc" id="mdlTbl"><thead id="mdlHead"><tr><th>agent</th><th>模型 id</th><th>名称</th><th>倍率</th><th>输入价</th><th>输出价</th><th>上下文</th><th>输出</th><th class="mdl-desc-col">说明</th></tr></thead><tbody id="mdlBody"></tbody></table></div>
+      <div class="tbl-wrap"><table class="acc mdl" id="mdlTbl"><thead id="mdlHead"><tr><th>模型</th><th class="num">价格 / 倍率</th><th class="num">上下文 / 输出</th></tr></thead><tbody id="mdlBody"></tbody></table></div>
     </div>
   </section>
 
@@ -1249,71 +1274,139 @@ async function pollLogin(){
 
 document.addEventListener('visibilitychange',function(){if(!document.hidden&&loginState)pollLogin();});
 
-var usageData=null,usDim='model',usSort='total';
+var usageData=null,usDim='model',usSort='total',usModelSel='';
+
+/* ── 时间范围控件（照 wb2api 的 trange：预设 + 自定义起止）────────────
+   预设：今天 / 近24小时 / 近3天 / 近7天 / 近30天 / 全部历史 / 自定义…
+   区间一律由前端算好再发（今天=浏览器本地 00:00；滚动预设发 hours；
+   自定义发 from/to），与 wb2api 完全同口径。 */
+var TRANGE_PRESETS=[['today','今天'],['24','近 24 小时'],['72','近 3 天'],['168','近 7 天'],['720','近 30 天'],['0','全部历史'],['custom','自定义…']];
+var TRANGE_DEFAULT='today';
+var trangeStates={};
+function dtLocalValue(d){function p(n){return String(n).padStart(2,'0');}return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'+p(d.getHours())+':'+p(d.getMinutes());}
+function dtLocalParse(s){if(!s)return null;var d=new Date(s);return isNaN(d.getTime())?null:d;}
+function trangeMidnight(){var d=new Date();d.setHours(0,0,0,0);return d;}
+function trangeState(id){if(!trangeStates[id]){trangeStates[id]={preset:TRANGE_DEFAULT,from:trangeMidnight(),to:new Date()};}return trangeStates[id];}
+function trangeRender(id){
+  var host=$(id);if(!host)return;
+  var st=trangeState(id);var custom=st.preset==='custom';
+  host.innerHTML='<select class="tr-preset" aria-label="时间范围">'+TRANGE_PRESETS.map(function(p){return '<option value="'+p[0]+'"'+(p[0]===st.preset?' selected':'')+'>'+esc(p[1])+'</option>';}).join('')+'</select>'+
+    '<span class="tr-custom"'+(custom?'':' hidden')+'>'+
+    '<input type="datetime-local" class="tr-from" value="'+esc(st.from?dtLocalValue(st.from):'')+'" aria-label="起始时间">'+
+    '<span class="tr-sep">→</span>'+
+    '<input type="datetime-local" class="tr-to" value="'+esc(st.to?dtLocalValue(st.to):'')+'" aria-label="结束时间"></span>';
+  var preset=host.querySelector('.tr-preset');
+  if(preset)preset.onchange=function(){st.preset=preset.value;if(st.preset==='custom'&&(!st.from||!st.to)){st.from=trangeMidnight();st.to=new Date();}trangeRender(id);trangeEmit(id);};
+  var fromEl=host.querySelector('.tr-from'),toEl=host.querySelector('.tr-to');
+  function readCustom(){st.from=dtLocalParse(fromEl.value);st.to=dtLocalParse(toEl.value);var bad=st.from&&st.to&&st.from>st.to;fromEl.classList.toggle('tr-bad',!!bad);toEl.classList.toggle('tr-bad',!!bad);if(bad)return;trangeEmit(id);}
+  if(fromEl)fromEl.onchange=readCustom;
+  if(toEl)toEl.onchange=readCustom;
+}
+var trangeHandlers={};
+function trangeBind(id,onChange,preset){trangeHandlers[id]=onChange;if(preset)trangeState(id).preset=preset;trangeRender(id);}
+function trangeEmit(id){var fn=trangeHandlers[id];if(fn)fn();}
+function trangeQuery(id){
+  var st=trangeState(id);var q=new URLSearchParams();
+  function sec(d){return Math.floor(d.getTime()/1000);}
+  if(st.preset==='custom'){if(st.from)q.set('from',sec(st.from));if(st.to)q.set('to',sec(st.to));return q;}
+  if(st.preset==='today'){q.set('from',sec(trangeMidnight()));return q;}
+  if(st.preset==='0'){q.set('hours','0');return q;}
+  q.set('hours',st.preset);return q;
+}
+function trangeLabel(id){
+  var st=trangeState(id);var found=TRANGE_PRESETS.filter(function(p){return p[0]===st.preset;})[0];
+  if(st.preset!=='custom')return found?found[1]:'';
+  if(!st.from&&!st.to)return '自定义';
+  function f(d){return d?(d.getMonth()+1)+'-'+String(d.getDate()).padStart(2,'0')+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'):'…';}
+  return f(st.from)+' → '+f(st.to);
+}
+
 async function loadUsage(){
-  var d=await api('GET','/panel/api/usage');
+  var q=trangeQuery('usRange');
+  var d=await api('GET','/panel/api/usage?'+q.toString());
   if(d.error){$('usageBody').innerHTML='<tr><td colspan="8"><div class="empty">'+esc(d.error)+'</div></td></tr>';return;}
   usageData=d;
-  var tod=d.today||{},tot=d.total||{},tm=d.today_models||{},mm=d.models||{};
-  // KPI：今日 + 累计（wb2api 口径）
-  var sum=function(o,f){var n=0;Object.keys(o||{}).forEach(function(k){n+=Number((o[k]||{})[f]||0);});return n;};
+  var byAg=d.by_account||{},byMd=d.by_model||{};
+  var win=d.window_days||[];
+  // 模型下拉（选项来自当前窗口实际出现过流量的模型，选择记忆到 localStorage）
+  var sel=$('usModel');
+  if(sel){
+    var ms=Object.keys(byMd).slice().sort(function(a,b){return (Number((byMd[b]||{}).prompt_tokens||0)+Number((byMd[b]||{}).completion_tokens||0))-(Number((byMd[a]||{}).prompt_tokens||0)+Number((byMd[a]||{}).completion_tokens||0));});
+    var cur=localStorage.getItem('gw7.usModel')||'';
+    usModelSel=ms.indexOf(cur)>=0?cur:'';
+    sel.innerHTML='<option value="">全部模型</option>'+ms.map(function(k2){return '<option value="'+esc(k2)+'"'+(k2===usModelSel?' selected':'')+'>'+esc(k2.replace('|',' · '))+'</option>';}).join('');
+  }
+  var sum=function(o,f){var n=0;Object.keys(o||{}).forEach(function(k2){n+=Number((o[k2]||{})[f]||0);});return n;};
+  // 选中模型时：totals 换成该模型聚合（wb2api 口径）
+  var effAg=byAg;
+  if(usModelSel){var mm=byMd[usModelSel]||{};effAg={__sel:{requests:mm.requests||0,errors:mm.errors||0,prompt_tokens:mm.prompt_tokens||0,completion_tokens:mm.completion_tokens||0}};}
   var k=$('usStats');
   if(k){
-    var tr=sum(tod,'requests'),tx=sum(tot,'requests');
-    var tp=sum(tod,'prompt_tokens'),tc=sum(tod,'completion_tokens');
-    var er=sum(tod,'errors');
+    var tr=sum(effAg,'requests'),tp=sum(effAg,'prompt_tokens'),tc=sum(effAg,'completion_tokens'),er=sum(effAg,'errors');
     k.innerHTML=
-      '<div class="stat"><div class="v">'+fmtTok(tr)+'</div><div class="k">今日请求</div></div>'+
-      '<div class="stat"><div class="v">'+fmtTok(tp)+' / '+fmtTok(tc)+'</div><div class="k">今日 Prompt / Completion</div></div>'+
-      '<div class="stat"><div class="v">'+fmtTok(tp+tc)+'</div><div class="k">今日合计 Token</div></div>'+
-      '<div class="stat"><div class="v">'+fmtTok(er)+'</div><div class="k">今日失败</div></div>';
+      '<div class="stat"><div class="v">'+fmtTok(tr)+'</div><div class="k">请求数</div></div>'+
+      '<div class="stat"><div class="v">'+fmtTok(tp)+' / '+fmtTok(tc)+'</div><div class="k">Prompt / Completion</div></div>'+
+      '<div class="stat"><div class="v">'+fmtTok(tp+tc)+'</div><div class="k">合计 Token</div></div>'+
+      '<div class="stat"><div class="v">'+fmtTok(er)+'</div><div class="k">失败</div></div>';
   }
-  // 按模型表（wb2api 列：请求/失败/Prompt/Completion/合计）
+  var winLbl=trangeLabel('usRange');
+  $('usageSummary').textContent=winLbl+' · '+win.length+' 天有数据';
+  // 明细表：按模型 / 按账号（都按所选窗口）
   if(usDim==='model'){
-    var mk={};Object.keys(tm).forEach(function(k2){mk[k2]=1;});
-    var rows=Object.keys(mk).map(function(k2){
+    var rows=Object.keys(byMd).map(function(k2){
       var p=k2.indexOf('|');var ag=p>0?k2.slice(0,p):'',mid=p>0?k2.slice(p+1):k2;
-      var t=tm[k2]||{};
-      return {key:mid,ag:ag,requests:t.requests||0,errors:t.errors||0,
-        prompt_tokens:t.prompt_tokens||0,completion_tokens:t.completion_tokens||0,
-        total_tokens:(t.prompt_tokens||0)+(t.completion_tokens||0)};
+      var t=byMd[k2]||{};
+      return {key:mid,ag:ag,requests:t.requests||0,errors:t.errors||0,prompt_tokens:t.prompt_tokens||0,completion_tokens:t.completion_tokens||0,total_tokens:(t.prompt_tokens||0)+(t.completion_tokens||0)};
     });
+    if(usModelSel)rows=rows.filter(function(r){return (r.ag+'|'+r.key)===usModelSel;});
     sortDim(rows);
     $('usDimHead').innerHTML='<tr><th>模型</th><th>agent</th><th class="num">请求</th><th class="num">失败</th><th class="num">Prompt</th><th class="num">Completion</th><th class="num">合计</th></tr>';
-    $('usDimNote').textContent=rows.length+' 行（今日）';
+    $('usDimNote').textContent=rows.length+' 行（'+winLbl+'）';
     $('usageModelBody').innerHTML=rows.length?rows.map(function(r){
       return '<tr><td>'+esc(r.key)+'</td><td><span class="tag mute">'+esc(r.ag)+'</span></td>'+
         '<td class="num">'+fmtTok(r.requests)+'</td><td class="num">'+fmtTok(r.errors)+'</td>'+
         '<td class="num">'+fmtTok(r.prompt_tokens)+'</td><td class="num">'+fmtTok(r.completion_tokens)+'</td>'+
         '<td class="num">'+fmtTok(r.total_tokens)+'</td></tr>';
-    }).join(''):'<tr><td colspan="7"><div class="empty">还没有按模型的用量记录（模型维度从 v7.15 开始记）</div></td></tr>';
+    }).join(''):'<tr><td colspan="7"><div class="empty">所选时间范围内没有按模型的用量记录</div></td></tr>';
   } else {
-    var ags=Object.keys(tod).map(function(k2){var t=tod[k2]||{};return {key:k2,requests:t.requests||0,errors:t.errors||0,prompt_tokens:t.prompt_tokens||0,completion_tokens:t.completion_tokens||0,total_tokens:(t.prompt_tokens||0)+(t.completion_tokens||0)};});
+    var ags=Object.keys(byAg).map(function(k2){var t=byAg[k2]||{};return {key:k2,requests:t.requests||0,errors:t.errors||0,prompt_tokens:t.prompt_tokens||0,completion_tokens:t.completion_tokens||0,total_tokens:(t.prompt_tokens||0)+(t.completion_tokens||0)};});
     sortDim(ags);
     $('usDimHead').innerHTML='<tr><th>账号</th><th class="num">请求</th><th class="num">失败</th><th class="num">Prompt</th><th class="num">Completion</th><th class="num">合计</th></tr>';
-    $('usDimNote').textContent=ags.length+' 行（今日）';
+    $('usDimNote').textContent=ags.length+' 行（'+winLbl+'）';
     $('usageModelBody').innerHTML=ags.length?ags.map(function(r){
       return '<tr><td><span class="tag mute">'+esc(r.key)+'</span></td><td class="num">'+fmtTok(r.requests)+'</td><td class="num">'+fmtTok(r.errors)+'</td>'+
         '<td class="num">'+fmtTok(r.prompt_tokens)+'</td><td class="num">'+fmtTok(r.completion_tokens)+'</td><td class="num">'+fmtTok(r.total_tokens)+'</td></tr>';
-    }).join(''):'<tr><td colspan="6"><div class="empty">还没有用量记录</div></td></tr>';
+    }).join(''):'<tr><td colspan="6"><div class="empty">所选时间范围内没有用量记录</div></td></tr>';
   }
-  $('usageSummary').textContent='共 '+((d.days||[]).length)+' 天有数据';
-  // 时序图（今日无分时数据时留空）
-  var ch=$('usChart');if(ch)ch.innerHTML='<div class="hint" style="padding:10px">时序需要逐日数据（当前仅日聚合）</div>';
-  // 按 agent 汇总表
+  // 时序图：按天柱状（窗口内每日 prompt/completion）
+  var ch=$('usChart');
+  if(ch){
+    var se=d.series||[];
+    if(!se.length){ch.innerHTML='<div class="hint" style="padding:10px">所选时间范围内没有逐日数据</div>';}
+    else{
+      var mx=Math.max.apply(null,se.map(function(x){return Number(x.total||0);}).concat([1]));
+      ch.innerHTML='<div class="usbars">'+se.map(function(x){
+        var hp=Math.max(2,Math.round(Number(x.prompt||0)/mx*100)),hc=Math.max(2,Math.round(Number(x.completion||0)/mx*100));
+        return '<div class="usbar-col" title="'+esc(x.day)+' prompt '+fmtTok(x.prompt)+' completion '+fmtTok(x.completion)+'">'+
+          '<div class="usbar-stack"><i class="c" style="height:'+hc+'%"></i><i class="p" style="height:'+hp+'%"></i></div>'+
+          '<span class="tk">'+esc(String(x.day).slice(5))+'</span></div>';
+      }).join('')+'</div>';
+    }
+  }
+  // 按 agent 汇总表（窗口内）
   var tb=$('usageBody');
-  var agents=Object.keys(Object.assign({},tot,tod));
-  if(!agents.length){tb.innerHTML='<tr><td colspan="8"><div class="empty">还没有用量记录（用 /v1 发一次请求就会记）</div></td></tr>';return;}
-  tb.innerHTML=agents.map(function(a){var t=tod[a]||{},x=tot[a]||{};
-    var tt=(t.prompt_tokens||0)+(t.completion_tokens||0),xt=(x.prompt_tokens||0)+(x.completion_tokens||0);
+  var agents=Object.keys(byAg);
+  if(!agents.length){tb.innerHTML='<tr><td colspan="8"><div class="empty">所选时间范围内没有用量记录（用 /v1 发一次请求就会记）</div></td></tr>';return;}
+  tb.innerHTML=agents.map(function(a){var t=byAg[a]||{};
+    var tt=(t.prompt_tokens||0)+(t.completion_tokens||0);
     return '<tr><td><span class="tag mute">'+esc(a)+'</span></td>'+
       '<td class="num">'+fmtTok(t.requests||0)+'</td>'+
       '<td class="num">'+(t.ok||0)+' / '+(t.errors||0)+'</td>'+
       '<td class="num">'+fmtTok(t.prompt_tokens||0)+'</td>'+
       '<td class="num">'+fmtTok(t.completion_tokens||0)+'</td>'+
       '<td class="num">'+fmtTok(tt)+'</td>'+
-      '<td class="num">'+fmtTok(x.requests||0)+'</td>'+
-      '<td class="num">'+fmtTok(xt)+'</td></tr>';
+      '<td class="num">'+fmtTok((d.total||{})[a]?(d.total[a].requests||0):0)+'</td>'+
+      '<td class="num">'+fmtTok((d.total||{})[a]?((d.total[a].prompt_tokens||0)+(d.total[a].completion_tokens||0)):0)+'</td></tr>';
   }).join('');
 }
 function sortDim(rows){
@@ -1322,6 +1415,8 @@ function sortDim(rows){
 }
 if($('usDimTabs'))$('usDimTabs').onclick=function(e){var b=e.target.closest('button[data-dim]');if(!b)return;usDim=b.getAttribute('data-dim');document.querySelectorAll('#usDimTabs button').forEach(function(x){x.classList.toggle('on',x===b);});loadUsage();};
 if($('usSort'))$('usSort').onchange=function(){usSort=this.value;loadUsage();};
+if($('usRange'))trangeBind('usRange',loadUsage);
+if($('usModel'))$('usModel').onchange=function(){localStorage.setItem('gw7.usModel',this.value);usModelSel=this.value;loadUsage();};
 function fmtTok(n){n=Number(n||0);if(n>=1e9)return (n/1e9).toFixed(2)+'B';if(n>=1e6)return (n/1e6).toFixed(2)+'M';if(n>=1e3)return (n/1e3).toFixed(1)+'k';return String(n);}
 
 var lastPackages=[];
@@ -1347,9 +1442,17 @@ function renderPackages(ps){
     // 到期分布条：按 days 排序设色
     var sorted=it.slice().sort(function(x,y){return (daysLeft(x.expire_at)||9999)-(daysLeft(y.expire_at)||9999);});
     var ebar=sorted.map(function(p){var dl=daysLeft(p.expire_at);var c=expiryColor(dl);return '<i style="flex:'+Math.max(1,Math.round(Number(p.remain||0)))+' 1 0;background:'+c+'" title="'+esc(p.name)+' '+fmtK(p.remain)+' 到期 '+fmtTime(p.expire_at)+'"></i>';}).join('');
+    // 最近到期（用户要求：卡片后面加「还有多少积分、多久过期」，只写最近的）
+    var nextP=null;
+    it.forEach(function(p){if(Number(p.remain||0)<=0||!p.expire_at)return;if(!nextP||daysLeft(p.expire_at)<daysLeft(nextP.expire_at))nextP=p;});
+    var near='';
+    if(nextP){var nd=daysLeft(nextP.expire_at);var nlbl=nd==null?'':(nd<=0?'已过期':(nd<1?Math.round(nd*24)+'小时后过期':'约'+Math.round(nd)+'天后过期'));
+      near='<div class="pk-near" style="color:'+expiryColor(nd)+'">最近到期 '+fmtK(nextP.remain)+' · '+nlbl+'（'+fmtTime(nextP.expire_at)+'）</div>';}
+    else near='<div class="pk-near">没有带到期时间的剩余积分</div>';
     return '<div class="pk-card"><div class="who"><span class="nm">'+esc(a)+'</span></div>'+
       '<div class="big">'+fmtK(remain)+'</div>'+
       '<div class="sub">共 '+it.length+' 个包</div>'+
+      near+
       '<div class="mixbar">'+bar+'</div>'+
       '<div class="expirybar">'+ebar+'</div></div>';
   }).join('');
@@ -1421,9 +1524,11 @@ async function loadBalHist(){
 
 async function loadModels(){
   var ag=$('mdlAgent')?$('mdlAgent').value:'';
-  var d=await api('GET','/panel/api/models'+(ag?'?agent='+encodeURIComponent(ag):''));
   var tb=$('mdlBody');
-  if(d.error){tb.innerHTML='<tr><td colspan="7"><div class="empty">'+esc(d.error)+'</div></td></tr>';return;}
+  if(tb)tb.innerHTML='<tr><td colspan="5"><div class="empty">查询中…（上游目录可能较慢）</div></td></tr>';
+  if($('mdlSummary'))$('mdlSummary').textContent='查询中…';
+  var d=await api('GET','/panel/api/models'+(ag?'?agent='+encodeURIComponent(ag):''));
+  if(d.error){tb.innerHTML='<tr><td colspan="5"><div class="empty">'+esc(d.error)+'</div></td></tr>';return;}
   lastModels=d.models||[];
   renderModels();
 }
@@ -1437,42 +1542,33 @@ function renderModels(){
   if(sort==='rate_desc')ms=ms.slice().sort(function(a,b){return (b.rate||0)-(a.rate||0);});
   if(sort==='ctx_desc')ms=ms.slice().sort(function(a,b){return (b.context_window||0)-(a.context_window||0);});
   $('mdlSummary').textContent='共 '+lastModels.length+' 个，显示 '+ms.length;
-  // 动态列：全空则隐藏（例如 trae 没有人民币价格、deveco 没有价格也没有倍率）
-  var anyPrice=ms.some(function(m){return Number(m.input_price||0)>0||Number(m.output_price||0)>0;});
-  var anyRate=ms.some(function(m){return Number(m.rate||0)>0;});
-  var anyOut=ms.some(function(m){return Number(m.max_output||0)>0;});
-  var cols=[];
-  cols.push({k:'agent',label:'agent',on:true});
-  cols.push({k:'id',label:'模型 id',on:true});
-  cols.push({k:'name',label:'名称',on:true});
-  cols.push({k:'rate',label:'倍率',on:anyRate});
-  cols.push({k:'ip',label:'输入价',on:anyPrice});
-  cols.push({k:'op',label:'输出价',on:anyPrice});
-  cols.push({k:'ctx',label:'上下文',on:true});
-  cols.push({k:'out',label:'输出',on:anyOut});
-  cols.push({k:'desc',label:'说明',on:true});
-  cols=cols.filter(function(c){return c.on;});
+  // 思考档位：只有确实有数据的列才占地方（与价格/倍率同一规则）
+  var anyThink=ms.some(function(m){return m.thinking||(m.efforts&&m.efforts.length)||m.default_effort;});
+  var cols=[{k:'model',label:'模型'},{k:'price',label:'价格 / 倍率'},{k:'ctx',label:'上下文 / 输出'}];
+  if(anyThink)cols.push({k:'think',label:'思考档位'});
   var head=$('mdlHead');
-  if(head)head.innerHTML='<tr>'+cols.map(function(c){return '<th'+(c.k==='desc'?' class="mdl-desc-col"':'')+'>'+(c.k==='rate'||c.k==='ip'||c.k==='op'||c.k==='ctx'||c.k==='out'?'<span class="num">'+c.label+'</span>':c.label)+'</th>';}).join('')+'</tr>';
+  if(head)head.innerHTML='<tr>'+cols.map(function(c){return '<th'+(c.k==='price'||c.k==='ctx'||c.k==='think'?' class="num"':'')+'>'+c.label+'</th>';}).join('')+'</tr>';
   var tb=$('mdlBody');
   if(!ms.length){tb.innerHTML='<tr><td colspan="'+cols.length+'"><div class="empty">'+(lastModels.length?'没有匹配':'暂无模型（需要先登录账号）')+'</div></td></tr>';return;}
+  var fmtCtx=function(n){n=Number(n||0);if(n>=1e6)return (n/1e6).toFixed(1)+'M';if(n>=1e3)return Math.round(n/1e3)+'k';return String(n);};
   tb.innerHTML=ms.map(function(m){
-    var cells={
-      agent:'<span class="tag mute">'+esc(m.agent)+'</span>',
-      id:esc(m.id),
-      name:esc(m.name||''),
-      rate:(m.rate?Number(m.rate).toFixed(2):'—'),
-      ip:(m.input_price?Number(m.input_price).toFixed(2):'—'),
-      op:(m.output_price?Number(m.output_price).toFixed(2):'—'),
-      ctx:String(m.context_window||0),
-      out:String(m.max_output||0),
-      desc:esc(m.description||''),
-    };
-    return '<tr>'+cols.map(function(c){
-      if(c.k==='desc')return '<td class="hint mdl-desc-col">'+cells.desc+'</td>';
-      if(c.k==='agent'||c.k==='id'||c.k==='name')return '<td>'+cells[c.k]+'</td>';
-      return '<td class="num">'+cells[c.k]+'</td>';
-    }).join('')+'</tr>';
+    var priceCell;
+    if(Number(m.input_price||0)>0||Number(m.output_price||0)>0)priceCell=Number(m.input_price||0).toFixed(2)+' / '+Number(m.output_price||0).toFixed(2);
+    else if(Number(m.rate||0)>0)priceCell='x'+Number(m.rate).toFixed(2);
+    else priceCell='—';
+    var ctxCell=fmtCtx(m.context_window)+(Number(m.max_output||0)>0?' / '+fmtCtx(m.max_output):'');
+    var thinkCell='—';
+    if(m.efforts&&m.efforts.length)thinkCell=(m.default_effort?'默认 '+esc(m.default_effort)+' · ':'')+esc(m.efforts.join(' / '));
+    else if(m.default_effort)thinkCell='默认 '+esc(m.default_effort);
+    else if(m.thinking)thinkCell='支持';
+    var first='<tr class="mdl-r1">'+
+      '<td class="mdl-model"><b>'+esc(m.name||m.id)+'</b><div class="note"><span class="tag mute">'+esc(m.agent)+'</span> '+esc(m.id)+'</div></td>'+
+      '<td class="num">'+priceCell+'</td>'+
+      '<td class="num">'+ctxCell+'</td>'+
+      (anyThink?'<td class="num">'+thinkCell+'</td>':'')+'</tr>';
+    var desc=(m.description||'');
+    var second=desc?'<tr class="mdl-r2"><td colspan="'+cols.length+'" class="hint mdl-desc-col">'+esc(desc)+'</td></tr>':'';
+    return first+second;
   }).join('');
 }
 

@@ -65,6 +65,12 @@ type ModelInfo struct {
 	// Rate 统一倍率（0 = 未知）。从 Description 里的「倍率 x0.79 / 倍率 0.78」解析而来，
 	// 供面板按价格排序（越小越便宜）。没有倍率的上游（minimax/deveco）留 0。
 	Rate float64 `json:"rate,omitempty"`
+	// Thinking 该模型是否支持思考档位（reasoning effort）。
+	// Efforts 可选档位（如 light/high/extra_high），DefaultEffort 默认档位。
+	// 来源：trae 官方 remote 目录的 reasoning_effort_config；没有该配置的上游留空。
+	Thinking      bool     `json:"thinking,omitempty"`
+	Efforts       []string `json:"efforts,omitempty"`
+	DefaultEffort string   `json:"default_effort,omitempty"`
 }
 
 // Balance 余额快照。
@@ -163,6 +169,14 @@ type Quotaer interface {
 }
 
 // ===== 可选能力（不占四个功能槽，谁实现谁就有，供面板/MCP 诊断） =====
+
+// AuthProvider 可选能力：给出该 agent 当前账号的鉴权头（仅本机 MCP http_probe
+// 诊断用 —— 拿真 token 打任意上游端点，看返回，用于「找出正确的反代方法」）。
+//
+// 不暴露给面板、不写日志：MCP 只在 127.0.0.1 上、且工具说明明确写了用途。
+type AuthProvider interface {
+	DiagAuth(ctx context.Context) (map[string]string, error)
+}
 
 // ModelDiagProvider 可选能力：暴露模型目录的拉取诊断（数据来源、失败原因）。
 //
