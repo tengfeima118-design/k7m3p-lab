@@ -37,11 +37,16 @@ func balanceHistFile() string {
 	return filepath.Join(d, "balance.jsonl")
 }
 
-// 盘上格式：{"day":"2026-12-18","agents":{"trae":{...AgentStats}}}
+// 盘上格式：{"day":"2026-12-18","agents":{"trae":{...AgentStats}},"models":{"trae|kimi-k3":{...}}}
 type usageDay struct {
 	Day    string                 `json:"day"`
 	Agents map[string]*AgentStats `json:"agents"`
+	// Models 按「agent|model」统计的请求/token（字段名 Model 则是模型 id）。
+	Models map[string]*AgentStats `json:"models,omitempty"`
 }
+
+// ModelKey 按模型统计的 key。
+func ModelKey(agent, model string) string { return agent + "|" + model }
 
 func dayKey(t time.Time) string { return t.Local().Format("2006-01-02") }
 
@@ -52,6 +57,11 @@ var (
 
 // recordUsageToDisk 把一次记录累加到当天文件内存表，并立即落盘（量小，直写）。
 func recordUsageToDisk(agent, kind string, u Usage, err error, now time.Time) {
+	recordUsageToDiskModel(agent, "", kind, u, err, now)
+}
+
+// recordUsageToDiskModel 同 recordUsageToDisk，但额外按 model 维度记一份（用于「用量按模型」视图）。
+func recordUsageToDiskModel(agent, model, kind string, u Usage, err error, now time.Time) {
 	day := dayKey(now)
 	statsFilesMu.Lock()
 	ud := statsDirty[day]
@@ -65,22 +75,37 @@ func recordUsageToDisk(agent, kind string, u Usage, err error, now time.Time) {
 		}
 		statsDirty[day] = ud
 	}
+	if ud.Models == nil {
+		ud.Models = map[string]*AgentStats{}
+	}
+	inc := func(st *AgentStats) {
+		st.Requests++
+		st.LastKind = kind
+		st.LastAt = now
+		if err != nil {
+			st.Errors++
+			st.LastError = err.Error()
+			st.LastErrorAt = now
+		} else {
+			st.OK++
+			st.PromptTokens += int64(u.PromptTokens)
+			st.CompTokens += int64(u.CompletionTokens)
+		}
+	}
 	st := ud.Agents[agent]
 	if st == nil {
 		st = &AgentStats{}
 		ud.Agents[agent] = st
 	}
-	st.Requests++
-	st.LastKind = kind
-	st.LastAt = now
-	if err != nil {
-		st.Errors++
-		st.LastError = err.Error()
-		st.LastErrorAt = now
-	} else {
-		st.OK++
-		st.PromptTokens += int64(u.PromptTokens)
-		st.CompTokens += int64(u.CompletionTokens)
+	inc(st)
+	if model != "" {
+		mk := ModelKey(agent, model)
+		mst := ud.Models[mk]
+		if mst == nil {
+			mst = &AgentStats{}
+			ud.Models[mk] = mst
+		}
+		inc(mst)
 	}
 	buf, _ := json.MarshalIndent(ud, "", "  ")
 	path := usageFilePath(day)
@@ -90,6 +115,20 @@ func recordUsageToDisk(agent, kind string, u Usage, err error, now time.Time) {
 		_ = os.Rename(tmp, path)
 	}
 	statsFilesMu.Unlock()
+}
+
+// UsageDayModels 返回某天的按模型用量（key 是 "agent|model"）。day 为空 = 今天。
+func UsageDayModels(day string) map[string]*AgentStats {
+	if day == "" {
+		day = dayKey(time.Now())
+	}
+	if b, err := os.ReadFile(usageFilePath(day)); err == nil {
+		var ud usageDay
+		if json.Unmarshal(b, &ud) == nil && ud.Models != nil {
+			return ud.Models
+		}
+	}
+	return map[string]*AgentStats{}
 }
 
 // UsageDay 返回某天的用量（按 agent）。day 为空 = 今天。

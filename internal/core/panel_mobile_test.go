@@ -60,3 +60,39 @@ func TestPanelPackageHeaderColumns(t *testing.T) {
 		t.Error("旧表头（到期|备注）应已被新表头（到期|剩余天数|备注）取代")
 	}
 }
+
+// TestPanelHomeShowsAgentBalances 首页第一屏要能看到各 agent 余额。
+func TestPanelHomeShowsAgentBalances(t *testing.T) {
+	for _, w := range []string{`id="agentBal"`, "各 agent 余额", "ab-card"} {
+		if !strings.Contains(panelHTML, w) {
+			t.Errorf("首页缺 agent 余额卡: %s", w)
+		}
+	}
+}
+
+// TestPanelUsageByModel 用量页要能看每个模型用了多少 token。
+func TestPanelUsageByModel(t *testing.T) {
+	for _, w := range []string{`id="usageModelBody"`, "按模型用量", "today_models", "fmtTok("} {
+		if !strings.Contains(panelHTML, w) {
+			t.Errorf("用量页缺按模型: %s", w)
+		}
+	}
+}
+
+// TestPanelBalHistTodayGain 余额趋势页要能直接看到今日各 agent 获得。
+func TestPanelBalHistTodayGain(t *testing.T) {
+	for _, w := range []string{`id="bhToday"`, "今天各 agent 获得"} {
+		if !strings.Contains(panelHTML, w) {
+			t.Errorf("余额趋势页缺今日获得: %s", w)
+		}
+	}
+}
+
+// TestPanelModelsPriceAndCard 模型与档位要显示价格/上下文/描述，且窄屏卡片化。
+func TestPanelModelsPriceAndCard(t *testing.T) {
+	for _, w := range []string{"<th>输入价</th>", "<th>输出价</th>", `data-label="上下文"`, `data-label="说明"`, `data-label="模型 id"`} {
+		if !strings.Contains(panelHTML, w) {
+			t.Errorf("模型表缺: %s", w)
+		}
+	}
+}

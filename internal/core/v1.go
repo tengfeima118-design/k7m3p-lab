@@ -174,12 +174,12 @@ func RegisterV1Routes(mux *http.ServeMux, reg *Registry) {
 				defer cancel()
 				okStream, errMsg := handleStream(w, ctx, a, model, creq, st)
 				if okStream {
-					Stats.Record(a.ID, "v1_chat", Usage{}, nil)
+					Stats.RecordModel(a.ID, model, "v1_chat", Usage{}, nil)
 					if dk != nil {
 						DKeys.Record(dk, 0)
 					}
 				} else {
-					Stats.Record(a.ID, "v1_chat", Usage{}, errors.New(errMsg))
+					Stats.RecordModel(a.ID, model, "v1_chat", Usage{}, errors.New(errMsg))
 					Limits.NoteError(a.ID, model, errors.New(errMsg))
 				}
 				return
@@ -191,12 +191,12 @@ func RegisterV1Routes(mux *http.ServeMux, reg *Registry) {
 		defer cancel()
 		resp, err := rel.Chat(ctx, creq)
 		if err != nil {
-			Stats.Record(a.ID, "v1_chat", Usage{}, err)
+			Stats.RecordModel(a.ID, model, "v1_chat", Usage{}, err)
 			Limits.NoteError(a.ID, model, err)
 			writeOpenAIError(w, http.StatusBadGateway, err.Error())
 			return
 		}
-		Stats.Record(a.ID, "v1_chat", resp.Usage, nil)
+		Stats.RecordModel(a.ID, model, "v1_chat", resp.Usage, nil)
 		if dk != nil {
 			DKeys.Record(dk, 0)
 		}

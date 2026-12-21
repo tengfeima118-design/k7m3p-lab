@@ -428,6 +428,15 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .acc.zebra tbody tr:hover { background: var(--surface-2); }
 
   /* ── 积分构成 ───────────────────────────────────────────────── */
+  /* ── 各 agent 余额卡（首页第一屏）── */
+  .agent-bal { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+  .ab-card { border: 1px solid var(--line-soft); border-radius: 10px; padding: 11px 13px; background: var(--surface-2); }
+  .ab-card .ab-name { font-size: 12.5px; color: var(--ink-2); font-weight: 600; margin-bottom: 4px; }
+  .ab-card .ab-val { font: 600 22px/1.1 var(--mono); font-variant-numeric: tabular-nums; }
+  .ab-card .ab-unit { font-size: 11.5px; color: var(--ink-3); font-weight: 400; }
+  .ab-card .ab-sub { font-size: 11px; color: var(--ink-3); margin-top: 3px; }
+  .ab-card.ab-cool { border-color: var(--warn); }
+
   .pk-grid { display: flex; flex-wrap: wrap; gap: 10px; }
   .pk-card { flex: 1 1 220px; min-width: 200px; border: 1px solid var(--line-soft);
     border-radius: 8px; padding: 11px 13px; }
@@ -990,9 +999,11 @@ pre.gwlog{margin:0;padding:14px 17px;font:11.5px/1.5 var(--mono);white-space:pre
       <div class="stat"><div class="v" id="sTotal">-</div><div class="k">账号总数</div></div>
       <div class="stat good"><div class="v" id="sHealthy">-</div><div class="k">可用</div></div>
       <div class="stat warn"><div class="v" id="sCooling">-</div><div class="k">冷却中</div></div>
-      <div class="stat"><div class="v" id="sAgents">-</div><div class="k">已登录家数</div></div>
       <div class="stat"><div class="v" id="sCredits">-</div><div class="k">余额合计</div></div>
-      <div class="stat"><div class="v" id="sGain">-</div><div class="k">今日净获得</div></div>
+    </div>
+    <div class="box" id="agentBalBox">
+      <header><h3>各 agent 余额<span class="hint">一眼看全 · 单位 / 到期</span></h3><span class="grow"></span><span class="note" id="agentBalNote"></span></header>
+      <div class="pad"><div id="agentBal" class="agent-bal"></div></div>
     </div>
     <div class="box">
       <header><h3>账号池<span class="hint">四家混排 · 余额自动刷新</span></h3><span class="grow"></span><span class="note" id="accNote"></span><button class="xs" id="btnQuotaAll">立即刷新余额</button></header>
@@ -1012,8 +1023,11 @@ pre.gwlog{margin:0;padding:14px 17px;font:11.5px/1.5 var(--mono);white-space:pre
   </section>
 
   <section class="view" id="view-usage" hidden>
-    <div class="box"><header><h3>用量<span class="hint">当日 + 累计（按 agent）</span></h3><span class="grow"></span><span class="note" id="usageSummary"></span><button class="xs" id="btnUsage">刷新</button></header>
-      <div class="tbl-wrap"><table class="acc"><thead><tr><th>agent</th><th>今日请求</th><th>今日成功/失败</th><th>今日 token</th><th>累计请求</th><th>累计 token</th></tr></thead><tbody id="usageBody"></tbody></table></div>
+    <div class="box"><header><h3>按模型用量<span class="hint">每个模型用了多少 token（今日 / 累计）</span></h3><span class="grow"></span><span class="note" id="usageSummary"></span><button class="xs" id="btnUsage">刷新</button></header>
+      <div class="tbl-wrap"><table class="acc" id="usageModelTbl"><thead><tr><th>模型</th><th>agent</th><th>今日请求</th><th>今日 token</th><th>累计请求</th><th>累计 token</th><th>今日成功/失败</th></tr></thead><tbody id="usageModelBody"></tbody></table></div>
+    </div>
+    <div class="box"><header><h3>按 agent 汇总<span class="hint">当日 + 累计</span></h3></header>
+      <div class="tbl-wrap"><table class="acc" id="usageAgentTbl"><thead><tr><th>agent</th><th>今日请求</th><th>今日 token</th><th>今日成功/失败</th><th>累计请求</th><th>累计 token</th></tr></thead><tbody id="usageBody"></tbody></table></div>
     </div>
   </section>
 
@@ -1030,7 +1044,10 @@ pre.gwlog{margin:0;padding:14px 17px;font:11.5px/1.5 var(--mono);white-space:pre
   </section>
 
   <section class="view" id="view-balhist" hidden>
-    <div class="box"><header><h3>每日净获得<span class="hint">相邻采样差值累加 · 净获得 &gt; 0 = 当天确实进账（可判签到成功）</span></h3><span class="grow"></span><span class="note" id="bhNote"></span><button class="xs" id="btnBh">刷新</button></header>
+    <div class="box"><header><h3>今天各 agent 获得<span class="hint">净获得 &gt; 0 = 当天确实进账（可判签到成功）</span></h3><span class="grow"></span><span class="note" id="bhTodayNote"></span><button class="xs" id="btnBh">刷新</button></header>
+      <div class="pad"><div id="bhToday" class="agent-bal"></div></div>
+    </div>
+    <div class="box"><header><h3>每日净获得<span class="hint">相邻采样差值累加</span></h3><span class="grow"></span><span class="note" id="bhNote"></span></header>
       <div class="pad"><div id="bhChart" class="gw-chart"></div><div id="bhDays" class="gw-days"></div></div>
     </div>
     <div class="box"><header><h3>逐日明细<span class="hint">口径：相邻采样差值的累加（下界估计）· 今日尚未采完</span></h3></header>
@@ -1043,7 +1060,7 @@ pre.gwlog{margin:0;padding:14px 17px;font:11.5px/1.5 var(--mono);white-space:pre
       <select id="mdlAgent" class="xs"><option value="">全部 agent</option><option value="workbuddy">workbuddy</option><option value="trae">trae</option><option value="minimax">minimax</option><option value="deveco">deveco</option></select>
       <select id="mdlSort" class="xs"><option value="">不排序</option><option value="rate_asc">倍率 ↑ 便宜在前</option><option value="rate_desc">倍率 ↓ 贵在前</option><option value="ctx_desc">上下文 ↓</option></select>
       <input id="mdlQ" placeholder="搜索模型"><button class="xs" id="btnModels">刷新</button></header>
-      <div class="tbl-wrap"><table class="acc"><thead><tr><th>agent</th><th>模型 id</th><th>名称</th><th>倍率</th><th>上下文</th><th>输出</th><th>说明</th></tr></thead><tbody id="mdlBody"></tbody></table></div>
+      <div class="tbl-wrap"><table class="acc" id="mdlTbl"><thead><tr><th>agent</th><th>模型 id</th><th>名称</th><th>倍率</th><th>输入价</th><th>输出价</th><th>上下文</th><th>输出</th><th>说明</th></tr></thead><tbody id="mdlBody"></tbody></table></div>
     </div>
   </section>
 
@@ -1129,9 +1146,22 @@ function renderAccounts(list){
   $('sTotal').textContent=total;
   $('sHealthy').textContent=list.filter(function(s){return s.enabled&&!(s.limits&&s.limits.length);}).length;
   $('sCooling').textContent=list.filter(function(s){return s.limits&&s.limits.length;}).length;
-  $('sAgents').textContent=new Set(list.map(function(s){return s.agent;})).size;
   var cred=0;list.forEach(function(s){if(s.balance)cred+=Number(s.balance.available||0);});
   $('sCredits').textContent=fmtK(cred);
+  // 各 agent 余额卡（第一屏就能看到）
+  var byAg={};
+  list.forEach(function(s){var k=s.agent||'?';if(!byAg[k])byAg[k]={agent:k,balances:[],accounts:0,cooling:0};byAg[k].accounts++;if(s.limits&&s.limits.length)byAg[k].cooling++;if(s.balance)byAg[k].balances.push(s.balance);});
+  var ags=Object.keys(byAg);
+  if($('agentBal')){
+    $('agentBal').innerHTML=ags.map(function(k){
+      var b=byAg[k];var sum=0,unit='';b.balances.forEach(function(x){sum+=Number(x.available||0);if(x.unit)unit=x.unit;});
+      var note='';if(b.balances[0]&&b.balances[0].note)note=b.balances[0].note;
+      return '<div class="ab-card'+(b.cooling?' ab-cool':'')+'"><div class="ab-name">'+esc(k)+(b.cooling?' <span class="tag warn">冷却中</span>':'')+'</div>'+
+        '<div class="ab-val">'+fmtK(sum)+(unit?'<span class="ab-unit"> '+esc(unit)+'</span>':'')+'</div>'+
+        '<div class="ab-sub">'+(b.accounts>1?b.accounts+' 个账号 · ':'')+(note?esc(note):'')+'</div></div>';
+    }).join('')||'<div class="empty">还没有账号余额</div>';
+    $('agentBalNote').textContent=ags.length+' 家';
+  }
   var f=list;
   if(accRealmFilter==='cn')f=list.filter(function(s){return s.region!=='global';});
   if(accRealmFilter==='global')f=list.filter(function(s){return s.region==='global';});
@@ -1196,15 +1226,36 @@ document.addEventListener('visibilitychange',function(){if(!document.hidden&&log
 async function loadUsage(){
   var d=await api('GET','/panel/api/usage');
   var tb=$('usageBody');
-  if(d.error){tb.innerHTML='<tr><td colspan="6"><div class="empty">'+esc(d.error)+'</div></td></tr>';return;}
+  var mtb=$('usageModelBody');
+  if(d.error){tb.innerHTML='<tr><td colspan="6"><div class="empty">'+esc(d.error)+'</div></td></tr>';if(mtb)mtb.innerHTML='';return;}
   var tod=d.today||{},tot=d.total||{};
+  var tm=d.today_models||{},mm=d.models||{};
+  // 按模型表（今日/累计）
+  if(mtb){
+    var mkeys={};Object.keys(mm).forEach(function(k){mkeys[k]=1;});Object.keys(tm).forEach(function(k){mkeys[k]=1;});
+    var mk=Object.keys(mkeys);
+    mk.sort(function(a,b){var x=((mm[a]||{}).prompt_tokens||0)+((mm[a]||{}).completion_tokens||0);var y=((mm[b]||{}).prompt_tokens||0)+((mm[b]||{}).completion_tokens||0);return y-x;});
+    $('usageSummary').textContent=mk.length+' 个模型有记录';
+    if(!mk.length){mtb.innerHTML='<tr><td colspan="7"><div class="empty">还没有按模型的用量记录（模型维度从 v7.15 开始记）</div></td></tr>';}
+    else mtb.innerHTML=mk.map(function(k){
+      var p=k.indexOf('|');var ag=p>0?k.slice(0,p):'',mid=p>0?k.slice(p+1):k;
+      var t=tm[k]||{},x=mm[k]||{};
+      var tt=((t.prompt_tokens||0)+(t.completion_tokens||0));
+      var xt=((x.prompt_tokens||0)+(x.completion_tokens||0));
+      return '<tr><td>'+esc(mid)+'</td><td><span class="tag mute">'+esc(ag)+'</span></td>'+
+        '<td class="num">'+(t.requests||0)+'</td><td class="num">'+fmtTok(tt)+'</td>'+
+        '<td class="num">'+(x.requests||0)+'</td><td class="num">'+fmtTok(xt)+'</td>'+
+        '<td class="num">'+(t.ok||0)+' / '+(t.errors||0)+'</td></tr>';
+    }).join('');
+  }
+  // 按 agent 汇总
   var agents=Object.keys(Object.assign({},tot,tod));
-  $('usageSummary').textContent='有数据 '+((d.days||[]).length)+' 天';
   if(!agents.length){tb.innerHTML='<tr><td colspan="6"><div class="empty">还没有用量记录（用 /v1 发一次请求就会记）</div></td></tr>';return;}
   tb.innerHTML=agents.map(function(a){var t=tod[a]||{},x=tot[a]||{};
-    return '<tr><td><span class="tag mute">'+esc(a)+'</span></td><td class="num">'+(t.requests||0)+'</td><td class="num">'+(t.ok||0)+' / '+(t.errors||0)+'</td><td class="num">'+(t.prompt_tokens||0)+' / '+(t.completion_tokens||0)+'</td><td class="num">'+(x.requests||0)+'</td><td class="num">'+(x.prompt_tokens||0)+' / '+(x.completion_tokens||0)+'</td></tr>';
+    return '<tr><td><span class="tag mute">'+esc(a)+'</span></td><td class="num">'+(t.requests||0)+'</td><td class="num">'+fmtTok((t.prompt_tokens||0)+(t.completion_tokens||0))+'</td><td class="num">'+(t.ok||0)+' / '+(t.errors||0)+'</td><td class="num">'+(x.requests||0)+'</td><td class="num">'+fmtTok((x.prompt_tokens||0)+(x.completion_tokens||0))+'</td></tr>';
   }).join('');
 }
+function fmtTok(n){n=Number(n||0);if(n>=1e9)return (n/1e9).toFixed(2)+'B';if(n>=1e6)return (n/1e6).toFixed(2)+'M';if(n>=1e3)return (n/1e3).toFixed(1)+'k';return String(n);}
 
 var lastPackages=[];
 async function loadPackages(){
@@ -1265,6 +1316,23 @@ async function loadBalHist(){
   if(d.error){tb.innerHTML='<tr><td colspan="7"><div class="empty">'+esc(d.error)+'</div></td></tr>';return;}
   var daily=d.daily||[];
   $('bhNote').textContent='样本 '+((d.samples||0))+' 条';
+  // 今日各 agent 获得（第一屏就能看到）
+  var todayStr=new Date().toLocaleDateString('sv-SE');
+  var todayByAg={};
+  daily.forEach(function(f){if(f.day===todayStr){todayByAg[f.agent]=f;}});
+  var tkeys=Object.keys(todayByAg);
+  if($('bhToday')){
+    if(!tkeys.length){$('bhToday').innerHTML='<div class="empty">今天还没有采样（下一次刷新后会显示）</div>';$('bhTodayNote').textContent='';}
+    else{
+      $('bhToday').innerHTML=tkeys.map(function(a){
+        var f=todayByAg[a];var g=Number(f.gained||0);
+        return '<div class="ab-card"><div class="ab-name">'+esc(a)+'</div>'+
+          '<div class="ab-val" style="color:'+(g>0?'var(--ok)':'var(--ink-3)')+'">'+(g>0?'+':'')+fmtK(g)+'</div>'+
+          '<div class="ab-sub">今日获得 · 消耗 '+fmtK(f.consumed||0)+' · '+f.n+' 采样</div></div>';
+      }).join('');
+      $('bhTodayNote').textContent=tkeys.length+' 家';
+    }
+  }
   if(!daily.length){ch.innerHTML='';days.innerHTML='';tb.innerHTML='<tr><td colspan="7"><div class="empty">暂无按日数据（需至少两次采样）</div></td></tr>';return;}
   var byDay={};
   daily.forEach(function(f){var k=f.day;if(!byDay[k])byDay[k]={day:k,gained:0,consumed:0,change:0,n:0,full:true,agents:{}};var c=byDay[k];c.gained+=f.gained;c.consumed+=f.consumed;c.change+=f.change;c.n+=f.n;if(!f.full)c.full=false;c.agents[f.agent]=f.gained;});
@@ -1302,7 +1370,21 @@ function renderModels(){
   $('mdlSummary').textContent='共 '+lastModels.length+' 个，显示 '+ms.length;
   var tb=$('mdlBody');
   if(!ms.length){tb.innerHTML='<tr><td colspan="7"><div class="empty">'+(lastModels.length?'没有匹配':'暂无模型（需要先登录账号）')+'</div></td></tr>';return;}
-  tb.innerHTML=ms.map(function(m){return '<tr><td><span class="tag mute">'+esc(m.agent)+'</span></td><td>'+esc(m.id)+'</td><td>'+esc(m.name||'')+'</td><td class="num">'+(m.rate?Number(m.rate).toFixed(2):'—')+'</td><td class="num">'+(m.context_window||0)+'</td><td class="num">'+(m.max_output||0)+'</td><td class="hint">'+esc(m.description||'')+'</td></tr>';}).join('');
+  tb.innerHTML=ms.map(function(m){
+    var rate=m.rate?Number(m.rate).toFixed(2):'—';
+    var ip=m.input_price?Number(m.input_price).toFixed(2):'—';
+    var op=m.output_price?Number(m.output_price).toFixed(2):'—';
+    return '<tr>'+
+      '<td data-label="agent"><span class="tag mute">'+esc(m.agent)+'</span></td>'+
+      '<td data-label="模型 id">'+esc(m.id)+'</td>'+
+      '<td data-label="名称">'+esc(m.name||'')+'</td>'+
+      '<td class="num" data-label="倍率">'+rate+'</td>'+
+      '<td class="num" data-label="输入价">'+ip+'</td>'+
+      '<td class="num" data-label="输出价">'+op+'</td>'+
+      '<td class="num" data-label="上下文">'+(m.context_window||0)+'</td>'+
+      '<td class="num" data-label="输出">'+(m.max_output||0)+'</td>'+
+      '<td class="hint" data-label="说明">'+esc(m.description||'')+'</td></tr>';
+  }).join('');
 }
 
 async function loadAccess(){

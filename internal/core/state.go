@@ -92,8 +92,13 @@ type statsStore struct {
 var Stats = &statsStore{m: map[string]*AgentStats{}}
 
 func (s *statsStore) Record(agent, kind string, u Usage, err error) {
+	s.RecordModel(agent, "", kind, u, err)
+}
+
+// RecordModel 同 Record，但额外记到按模型维度（model 空 = 不记模型维度）。
+func (s *statsStore) RecordModel(agent, model, kind string, u Usage, err error) {
 	// 同步落盘（按天），重启后统计不丢。
-	recordUsageToDisk(agent, kind, u, err, time.Now())
+	recordUsageToDiskModel(agent, model, kind, u, err, time.Now())
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.m[agent]

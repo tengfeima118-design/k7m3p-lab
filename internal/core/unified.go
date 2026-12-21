@@ -131,6 +131,7 @@ func RegisterUnifiedRoutes(mux *http.ServeMux, reg *Registry) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": true, "today": today, "total": total, "days": days,
+			"today_models": UsageDayModels(""), "models": usageModelsTotal(days),
 		})
 	})
 
@@ -305,4 +306,24 @@ func RegisterAccessRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
+}
+
+// usageModelsTotal 汇总所有天的按模型用量（key: agent|model）。
+func usageModelsTotal(days []string) map[string]*AgentStats {
+	out := map[string]*AgentStats{}
+	for _, d := range days {
+		for k, st := range UsageDayModels(d) {
+			t := out[k]
+			if t == nil {
+				t = &AgentStats{}
+				out[k] = t
+			}
+			t.Requests += st.Requests
+			t.OK += st.OK
+			t.Errors += st.Errors
+			t.PromptTokens += st.PromptTokens
+			t.CompTokens += st.CompTokens
+		}
+	}
+	return out
 }

@@ -184,12 +184,12 @@ func RegisterAgentRoutes(mux *http.ServeMux, reg *Registry) {
 		defer cancel()
 		resp, err := rel.Chat(ctx, req)
 		if err != nil {
-			Stats.Record(a.ID, "relay", Usage{}, err)
+			Stats.RecordModel(a.ID, req.Model, "relay", Usage{}, err)
 			Limits.NoteError(a.ID, req.Model, err)
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 			return
 		}
-		Stats.Record(a.ID, "relay", resp.Usage, nil)
+		Stats.RecordModel(a.ID, req.Model, "relay", resp.Usage, nil)
 		writeJSON(w, http.StatusOK, resp)
 	})
 
