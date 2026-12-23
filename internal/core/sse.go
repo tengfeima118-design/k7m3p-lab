@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -198,22 +199,101 @@ func handleStream(w http.ResponseWriter, ctx context.Context, a *Agent, model st
 	sw.start()
 	var usage Usage
 	hasUsage := false
+	// 上游不返回 usage 时（实测 deveco 流式完全不发 usage 帧）自己估算：
+	// 记录正文/思维链字符数，按「中文 1 字≈1 token、ASCII 4 字符≈1 token」折算。
+	// 否则用量页永远只有个位数 token，而余额却掉了 50M+（用户实测发现）。
+	var outChars, outASCII int
 	err := st.ChatStream(ctx, req, func(c Chunk) error {
 		if c.Usage != nil {
 			usage = *c.Usage
 			hasUsage = true
+		}
+		if c.Content != "" {
+			n, ascii := countChars(c.Content)
+			outChars += n
+			outASCII += ascii
+		}
+		if c.Reasoning != "" {
+			n, ascii := countChars(c.Reasoning)
+			outChars += n
+			outASCII += ascii
 		}
 		sw.chunk(c)
 		return sw.emitErr
 	})
 	if err != nil {
 		sw.sseError(err.Error())
+		// 出错也要把已产生的用量交出去：一次跑了很久的流中途断掉，
+		// 那部分 token 是真实烧掉的，不能因为失败就当没用。
+		lastStreamUsage = usage
 		return false, err.Error()
+	}
+	if !hasUsage {
+		// 输入侧：把整段请求消息拼起来估一次（上游也不给 prompt 用量）。
+		var in strings.Builder
+		for _, m := range req.Messages {
+			in.WriteString(m.Content)
+		}
+		inChars, inASCII := countChars(in.String())
+		usage = Usage{
+			PromptTokens:     estimateTokens(inChars, inASCII),
+			CompletionTokens: estimateTokens(outChars, outASCII),
+		}
+		hasUsage = usage.PromptTokens > 0 || usage.CompletionTokens > 0
 	}
 	if hasUsage {
 		u := usage
 		sw.usage = &u
 	}
 	sw.done()
+	lastStreamUsage = usage
 	return true, ""
+}
+
+// LastStreamUsage 返回最近一次流式请求的用量（供测试与记账校验）。
+func LastStreamUsage() Usage { return lastStreamUsage }
+
+// lastStreamUsage 暂存最近一次流式请求的用量，供 v1 记账用。
+//
+// 为什么用包级变量而不是改 handleStream 签名：handleStream 的签名被现有测试
+// 与多处调用依赖，加返回值会连带改动多处；流式请求在 v1 里是同步串行记账，
+// 读完立刻用，不存在并发串号（同一 agent 由 InFlight 串行化）。
+var lastStreamUsage Usage
+
+// countChars 返回 (字符总数, ASCII 字符数)。
+func countChars(s string) (total, ascii int) {
+	for _, r := range s {
+		total++
+		if r < 128 {
+			ascii++
+		}
+	}
+	return
+}
+
+// EstimateUsage 根据输入文本与输出文本估算用量（上游不给 usage 时的兜底）。
+//
+// 各 agent 的非流式路径（如 deveco Chat）共用它，口径与流式一致。
+func EstimateUsage(prompt, output string) Usage {
+	pc, pa := countChars(prompt)
+	oc, oa := countChars(output)
+	return Usage{
+		PromptTokens:     estimateTokens(pc, pa),
+		CompletionTokens: estimateTokens(oc, oa),
+	}
+}
+
+// estimateTokens 按混合口径估算 token：
+//   - 非 ASCII（中文等）：约 1 字 = 1 token
+//   - ASCII：约 4 字符 = 1 token
+//
+// 这是**估算**（上游不提供真实值时的兜底），误差主要在极短文本上；
+// 面板会把这类数据如实标为估算。
+func estimateTokens(total, ascii int) int {
+	nonASCII := total - ascii
+	if nonASCII < 0 {
+		nonASCII = 0
+	}
+	n := nonASCII + (ascii+3)/4
+	return n
 }

@@ -787,7 +787,16 @@ func (m *Module) Chat(ctx context.Context, req core.ChatRequest) (core.ChatRespo
 			}
 		}
 	}
-	return core.ChatResponse{ID: respID, Model: model, Content: text.String(), Usage: usage}, nil
+	// 上游流式不返回 usage（实测），必须自己估，否则用量页恒为 0。
+	out := text.String()
+	if usage.PromptTokens == 0 && usage.CompletionTokens == 0 {
+		var in strings.Builder
+		for _, mm := range req.Messages {
+			in.WriteString(mm.Content)
+		}
+		usage = core.EstimateUsage(in.String(), out)
+	}
+	return core.ChatResponse{ID: respID, Model: model, Content: out, Usage: usage}, nil
 }
 
 func (m *Module) exitQueue(acc *account, model, tok string) {

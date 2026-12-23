@@ -174,7 +174,10 @@ func RegisterV1Routes(mux *http.ServeMux, reg *Registry) {
 				defer cancel()
 				okStream, errMsg := handleStream(w, ctx, a, model, creq, st)
 				if okStream {
-					Stats.RecordModel(a.ID, model, "v1_chat", Usage{}, nil)
+					// 用 handleStream 算出的用量记账：上游不给 usage 时它是按字符估算的，
+					// 否则用量页会永远是 0（实测 deveco 流式完全不带 usage 帧，
+					// 余额却掉了 50M+，两边完全对不上）。
+					Stats.RecordModel(a.ID, model, "v1_chat", lastStreamUsage, nil)
 					if dk != nil {
 						DKeys.Record(dk, 0)
 					}
