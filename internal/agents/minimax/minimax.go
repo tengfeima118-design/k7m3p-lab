@@ -378,6 +378,14 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 		}
 		seen[x.ID] = true
 		mi := core.ModelInfo{ID: x.ID, Name: x.Name, ContextWindow: int64(x.Context), MaxOutput: int64(x.Output)}
+		// 思考档位：上游 /models 原样给的 effort_options / default_effort / thinking_config。
+		// 不自己编档位：M3 只有 switchable 开关、没有 effort_options，
+		// 这时 Thinking=true 但 Efforts 为空（面板会显示“支持”）。
+		if x.Reasoning || x.ThinkingMode != "" {
+			mi.Thinking = true
+		}
+		mi.Efforts = x.Efforts
+		mi.DefaultEffort = x.DefaultEffort
 		// 上游 /models 不返回价格 → 按官方定价页静态映射（见 officialPrice 注释）。
 		if in, outP, ok := officialPrice(x.ID); ok {
 			mi.InputPrice, mi.OutputPrice = in, outP

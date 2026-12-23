@@ -137,6 +137,20 @@ type Model struct {
 	Output    int    `json:"output"`
 	ToolCall  bool   `json:"tool_call"`
 	Reasoning bool   `json:"reasoning"`
+
+	// 思考档位（来自上游 /models 的 effort_options / default_effort / thinking_config）。
+	//
+	// 实测（2026-12-23，agent.minimax.cn/mavis/api/v1/models 原样）：
+	//
+	//	"effort_options":["low","medium","high","xhigh","max","default"],
+	//	"default_effort":"default",
+	//	"thinking_config":{"mode":"forced_on"}   // M3 是 switchable
+	//
+	// M3 没有 effort_options（只有 switchable 的开关），所以档位可能为空但 Thinking 为真。
+	Efforts       []string
+	DefaultEffort string
+	// ThinkingMode 上游的 thinking_config.mode：forced_on / switchable / 空。
+	ThinkingMode string
 }
 
 // Client MiniMax 通道客户端（并发安全）。
@@ -296,6 +310,12 @@ func parseModels(raw []byte) []Model {
 						Context int `json:"context"`
 						Output  int `json:"output"`
 					} `json:"limit"`
+					// 思考档位（官方目录原字段名）
+					EffortOptions []string `json:"effort_options"`
+					DefaultEffort string   `json:"default_effort"`
+					ThinkingCfg   struct {
+						Mode string `json:"mode"`
+					} `json:"thinking_config"`
 				} `json:"models"`
 			} `json:"config"`
 		} `json:"providers"`
@@ -324,6 +344,9 @@ func parseModels(raw []byte) []Model {
 				ID: id, Name: firstNonEmpty(m.Name, id),
 				Context: m.Limit.Context, Output: m.Limit.Output,
 				ToolCall: m.ToolCall, Reasoning: m.Reasoning,
+				Efforts:       m.EffortOptions,
+				DefaultEffort: m.DefaultEffort,
+				ThinkingMode:  m.ThinkingCfg.Mode,
 			})
 		}
 	}

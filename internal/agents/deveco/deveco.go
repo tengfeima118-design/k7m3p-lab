@@ -557,6 +557,35 @@ func num(v any) (float64, bool) {
 
 const devecoModelsTTL = 30 * time.Minute
 
+// applyThinking 把 deveco 的 thinking_mode / reasoning_effort 写进 ModelInfo。
+//
+// 实测（2026-12-23 /codeGenie/modelConfig 原样）：
+//
+//	{"model_id":"DeepSeek-V4.1-Flash-1017","thinking_mode":"on",
+//	 "reasoning_effort":"{\"level\":[\"low\",\"high\",\"max\"],\"default\":\"high\"}"}
+//	{"model_id":"Qwen3_5_397B_A17B_w8a8_single","thinking_mode":"configurable"}
+//
+// reasoning_effort 是**被转义的 JSON 字符串**，必须二次 Unmarshal。
+// Qwen 只有可开关、无档位 → Thinking=true、Efforts 为空。
+func applyThinking(mi *core.ModelInfo, mode, effortJSON string) bool {
+	switch mode {
+	case "on", "configurable", "switchable":
+		mi.Thinking = true
+	}
+	if effortJSON != "" {
+		var re struct {
+			Level   []string `json:"level"`
+			Default string   `json:"default"`
+		}
+		if json.Unmarshal([]byte(effortJSON), &re) == nil && (len(re.Level) > 0 || re.Default != "") {
+			mi.Efforts = re.Level
+			mi.DefaultEffort = re.Default
+			mi.Thinking = true
+		}
+	}
+	return mi.Thinking
+}
+
 func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 	m.mdlMu.Lock()
 	if len(m.mdlCache) > 0 && time.Since(m.mdlAt) < devecoModelsTTL {
@@ -591,6 +620,12 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 					ModelID       string `json:"model_id"`
 					ContextWindow int64  `json:"context_window"`
 					Output        any    `json:"output"`
+					// thinking_mode: on / configurable / off
+					// reasoning_effort 是**被转义的 JSON 字符串**，例如
+					//   "{\"level\":[\"low\",\"high\",\"max\"],\"default\":\"high\"}"
+					// 必须二次 Unmarshal（实测 2026-12-23 modelConfig 原样返回）。
+					ThinkingMode    string `json:"thinking_mode"`
+					ReasoningEffort string `json:"reasoning_effort"`
 				} `json:"model_configs"`
 			} `json:"inner_models"`
 		} `json:"body"`
@@ -610,6 +645,10 @@ func (m *Module) Models(ctx context.Context) ([]core.ModelInfo, error) {
 			}
 			if im.Protocol != "" {
 				mi.Description = "协议:" + im.Protocol
+			}
+			// 思考档位：thinking_mode 决定是否支持，reasoning_effort 给档位列表。
+			if applyThinking(&mi, mc.ThinkingMode, mc.ReasoningEffort) && mc.ThinkingMode != "" {
+				mi.Description += " · thinking_mode:" + mc.ThinkingMode
 			}
 			models = append(models, mi)
 		}
