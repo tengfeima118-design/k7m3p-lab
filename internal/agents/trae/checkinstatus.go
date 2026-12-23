@@ -26,8 +26,13 @@ func (m *Module) CheckinStatus(ctx context.Context) (any, error) {
 			continue
 		}
 		item["enable"] = st.Enable
-		item["checked_in"] = st.CheckedIn
+		// checked_in 是「历史上签过」的残留标记，did_checked_in 才是「今天签了没」。
+		// 对外统一成今天口径，避免面板显示“今日已签”其实没签（2026-12-23 实测问题）。
+		item["checked_in"] = st.CheckedIn && st.DIDCheckedIn
+		item["checked_in_history"] = st.CheckedIn
+		item["did_checked_in"] = st.DIDCheckedIn
 		item["credits"] = st.Credits
+		item["extra_credits"] = st.ExtraCredits
 		item["message"] = st.Message
 		out = append(out, item)
 	}

@@ -510,12 +510,17 @@ func (s *Store) CheckinAndReport(ctx context.Context) (bool, *CheckinStatus, err
 	if err != nil {
 		return false, nil, err
 	}
-	if before.CheckedIn {
+	if SignedToday(before) {
 		return false, before, nil
 	}
 	if !before.Enable {
 		return false, before, nil // 该账号未开放签到
 	}
+	// 领之前先记一次余额（逐包求和），作为“到底有没有到账”的硬证据。
+	// 上游 claim 回 code=0、状态却不刷新的情况实测存在（2026-12-23），
+	// 所以不能只凭接口返回值声称成功。
+	remBefore, _, _ := s.creditRemainder(ctx)
+
 	if _, err := s.CheckinClaim(ctx); err != nil {
 		return false, before, err
 	}
@@ -524,7 +529,19 @@ func (s *Store) CheckinAndReport(ctx context.Context) (bool, *CheckinStatus, err
 		// 领取已成功，复核失败：因 claim 已经成功返回 code=0，返回 true
 		return true, before, nil
 	}
-	if !after.CheckedIn {
+	// 复核三重判据（任一成立即算签到成功）：
+	//   1) did_checked_in=true      上游明确标记今天签了；
+	//   2) 余额比领之前多了         积分真的到账（最硬）；
+	//   3) 状态两个标记都没变      才判失败（文案带标记与余额，便于排查）。
+	remAfter, _, _ := s.creditRemainder(ctx)
+	gainedSomething := remAfter > remBefore
+	if after.DIDCheckedIn || gainedSomething {
+		if after.Credits == 0 && gainedSomething {
+			after.Credits = int64(remAfter - remBefore)
+		}
+		return true, after, nil
+	}
+	if !after.CheckedIn && !after.DIDCheckedIn {
 		msg := after.Message
 		if msg == "" {
 			msg = "上游领取接口响应正常但复查未标记已签到（积分未变动）"
@@ -537,6 +554,36 @@ func (s *Store) CheckinAndReport(ctx context.Context) (bool, *CheckinStatus, err
 		}
 	}
 	return true, after, nil
+}
+
+// creditRemainder 取一次当前剩余积分（逐包求和；失败返回 0）。
+//
+// 只用于签到前后对比 —— 签到接口本身可能“撒谎”（code=0 但没到账），
+// 余额变化是唯一能直接观测到的事实。
+func (s *Store) creditRemainder(ctx context.Context) (remaining, limit, used float64) {
+	ctx2, cancel := context.WithTimeout(ctx, creditsTimeout)
+	defer cancel()
+	u, err := s.EntUsage(ctx2)
+	if err != nil || u == nil {
+		return 0, 0, 0
+	}
+	return u.SumPacks()
+}
+
+// SignedToday 报告「这个账号今天是否已经签到」。
+//
+// 必须同时看 checked_in 与 did_checked_in：
+// 实测（2026-12-23 真机，api.trae.cn 原样返回）
+//
+//	{"checked_in":true,"did_checked_in":false,"credits":50,"extra_credits":100}
+//
+// checked_in 是「历史上签过」的残留标记，did_checked_in 才是「今天签了没」。
+// 只看 CheckedIn 会让每天都被判 already、永远不去 claim（trae 余额连续两天不动）。
+func SignedToday(st *CheckinStatus) bool {
+	if st == nil {
+		return false
+	}
+	return st.CheckedIn && st.DIDCheckedIn
 }
 
 // creditsTimeout 是成长/商业类接口的单次超时。
