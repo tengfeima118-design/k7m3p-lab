@@ -18,7 +18,7 @@ func TestUsageDayRoundTrip(t *testing.T) {
 		t.Fatalf("usage day = %+v", st)
 	}
 	days := UsageDays()
-	if len(days) != 1 || days[0] != time.Now().Format("2006-01-02") {
+	if len(days) != 1 || days[0] != time.Now().In(AppLoc()).Format("2006-01-02") {
 		t.Fatalf("days=%v", days)
 	}
 	// 重启后再读（清掉内存不影响，因为每次从盘读）

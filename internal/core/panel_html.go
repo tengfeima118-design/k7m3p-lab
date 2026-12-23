@@ -1131,7 +1131,26 @@ function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){retur
 function fmtTime(s){if(!s)return '';var t=new Date(s);if(isNaN(t))return String(s);return t.toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});}
 function ago(s){if(!s)return '—';var t=new Date(s);if(isNaN(t))return '—';var d=(Date.now()-t)/1000;if(d<60)return Math.round(d)+'s';if(d<3600)return Math.round(d/60)+'m';if(d<86400)return Math.round(d/3600)+'h';return Math.round(d/86400)+'d';}
 function fmtK(n){n=Number(n||0);if(n>=1e6)return (n/1e6).toFixed(1)+'M';if(n>=1e3)return (n/1e3).toFixed(1)+'k';return String(Math.round(n*10)/10);}
-async function api(m,p,b){var o={method:m,headers:{'Content-Type':'application/json'}};if(b!==undefined)o.body=JSON.stringify(b);var r,t,j;try{r=await fetch(p,o);t=await r.text();}catch(e){return {error:'网络错误: '+e};}try{j=JSON.parse(t);}catch(e){j={raw:t};}if(!r.ok&&!j.error)j.error='HTTP '+r.status;return j;}
+async function api(m,p,b){
+  var o={method:m,headers:{'Content-Type':'application/json'}};if(b!==undefined)o.body=JSON.stringify(b);
+  var r,t,j;try{r=await fetch(p,o);t=await r.text();}catch(e){return {error:'网络错误: '+e};}
+  try{j=JSON.parse(t);}catch(e){j={raw:t};}if(!r.ok&&!j.error)j.error='HTTP '+r.status;
+  // 成功的 GET 结果写入 localStorage：首屏先用旧数据立即渲染，避免白屏等上游
+  if(m==='GET'&&r.ok&&!j.error){try{sessionStorage.setItem('gw7cache:'+p,JSON.stringify({at:Date.now(),data:j}));}catch(e){}}
+  return j;
+}
+// cachedData 取上次成功结果（只用于首屏先画，随后一定会被新数据替换）。
+function cachedData(p){try{var raw=sessionStorage.getItem('gw7cache:'+p);if(!raw)return null;var o=JSON.parse(raw);return o&&o.data?o.data:null;}catch(e){return null;}}
+// apiFirst 先拿缓存回调一次（快速上屏），再用真数据回调一次。
+// 这样“打开面板要等很久”变成“立刻看到上次的数字，几秒后自动变成最新”。
+async function apiFirst(p,apply){
+  var c=cachedData(p);
+  if(c){try{apply(c,true);}catch(e){}}
+  var d=await api('GET',p);
+  if(d&&!d.error){try{apply(d,false);}catch(e){}}
+  return d;
+}
+
 function show(v){
   if(!V[v])v='accounts';
   document.querySelectorAll('.view').forEach(function(s){s.hidden=true;});
@@ -1175,10 +1194,11 @@ async function loadOverview(){
 }
 
 async function loadAccounts(){
-  var d=await api('GET','/panel/api/accounts');
-  if(d.error){$('accBody').innerHTML='<tr><td colspan="8"><div class="empty">'+esc(d.error)+'</div></td></tr>';return;}
-  lastAccounts=(d.accounts||[]);
-  renderAccounts(lastAccounts);
+  var d=await apiFirst('/panel/api/accounts',function(x){
+    lastAccounts=(x.accounts||[]);
+    renderAccounts(lastAccounts);
+  });
+  if(d&&d.error){$('accBody').innerHTML='<tr><td colspan="8"><div class="empty">'+esc(d.error)+'</div></td></tr>';}
 }
 function renderAccounts(list){
   var tb=$('accBody');
@@ -1323,9 +1343,16 @@ function trangeLabel(id){
 
 async function loadUsage(){
   var q=trangeQuery('usRange');
-  var d=await api('GET','/panel/api/usage?'+q.toString());
+  var up='/panel/api/usage?'+q.toString();
+  var cached=cachedData(up);
+  if(cached){try{renderUsageData(cached);}catch(e){}}
+  var d=await api('GET',up);
   if(d.error){$('usageBody').innerHTML='<tr><td colspan="8"><div class="empty">'+esc(d.error)+'</div></td></tr>';return;}
   usageData=d;
+  renderUsageData(d);
+}
+// renderUsageData 只负责「把一份 usage 数据画出来」，拆出来给缓存先画用。
+function renderUsageData(d){
   var byAg=d.by_account||{},byMd=d.by_model||{};
   var win=d.window_days||[];
   // 模型下拉（选项来自当前窗口实际出现过流量的模型，选择记忆到 localStorage）
@@ -1421,11 +1448,13 @@ function fmtTok(n){n=Number(n||0);if(n>=1e9)return (n/1e9).toFixed(2)+'B';if(n>=
 
 var lastPackages=[];
 async function loadPackages(){
-  var d=await api('GET','/panel/api/packages');
-  var tb=$('pkgBody');
-  if(d.error){tb.innerHTML='<tr><td colspan="8"><div class="empty">'+esc(d.error)+'</div></td></tr>';$('pkCards').innerHTML='';$('pkExpiry').innerHTML='';return;}
-  var ps=d.packages||[];lastPackages=ps;$('pkgSummary').textContent='共 '+ps.length+' 个包';
-  renderPackages(ps);
+  var apply=function(d){
+    var ps=d.packages||[];lastPackages=ps;
+    $('pkgSummary').textContent='共 '+ps.length+' 个包';
+    renderPackages(ps);
+  };
+  var d=await apiFirst('/panel/api/packages',apply);
+  if(d&&d.error){$('pkgBody').innerHTML='<tr><td colspan="8"><div class="empty">'+esc(d.error)+'</div></td></tr>';$('pkCards').innerHTML='';$('pkExpiry').innerHTML='';}
 }
 function daysLeft(t){if(!t)return null;var x=new Date(t);if(isNaN(x))return null;var d=(x.getTime()-Date.now())/86400000;return d;}
 function expiryColor(days){if(days==null)return 'var(--ink-3)';if(days<0)return 'var(--ink-3)';if(days<=3)return 'var(--bad)';if(days<=14)return 'var(--warn)';return 'var(--ok)';}
@@ -1524,13 +1553,17 @@ async function loadBalHist(){
 
 async function loadModels(){
   var ag=$('mdlAgent')?$('mdlAgent').value:'';
+  var p='/panel/api/models'+(ag?'?agent='+encodeURIComponent(ag):'');
   var tb=$('mdlBody');
-  if(tb)tb.innerHTML='<tr><td colspan="5"><div class="empty">查询中…（上游目录可能较慢）</div></td></tr>';
-  if($('mdlSummary'))$('mdlSummary').textContent='查询中…';
-  var d=await api('GET','/panel/api/models'+(ag?'?agent='+encodeURIComponent(ag):''));
-  if(d.error){tb.innerHTML='<tr><td colspan="5"><div class="empty">'+esc(d.error)+'</div></td></tr>';return;}
-  lastModels=d.models||[];
-  renderModels();
+  var hasCache=!!cachedData(p);
+  // 有上次结果：先直接画（renderModels 里会填 “上次数据” 提示），不等上游。
+  if(!hasCache&&tb)tb.innerHTML='<tr><td colspan="5"><div class="empty">查询中…（上游目录可能较慢）</div></td></tr>';
+  if(!hasCache&&$('mdlSummary'))$('mdlSummary').textContent='查询中…';
+  var d=await apiFirst(p,function(x){
+    lastModels=x.models||[];
+    renderModels();
+  });
+  if(d&&d.error&&tb){tb.innerHTML='<tr><td colspan="5"><div class="empty">'+esc(d.error)+'</div></td></tr>';}
 }
 function renderModels(){
   var q=($('mdlQ').value||'').toLowerCase();
@@ -1635,5 +1668,10 @@ if($('mdlSort'))$('mdlSort').onchange=renderModels;
   var h=(location.hash||'#accounts').slice(1);show(V[h]?h:'accounts');
   loadOverview();setInterval(loadOverview,8000);
   setInterval(function(){if(!$('view-accounts').hidden)loadAccounts();},60000);
+  // 后台预热：面板一打开就并行把四个慢接口的响应灌进缓存。
+  // 用户之后点「积分构成 / 模型与档位 / 余额趋势 / 用量」时命中 sessionStorage，
+  // 不再等待上游（这几个接口首次要打四家上游，实测 5~10s）。
+  ['/panel/api/packages','/panel/api/models','/panel/api/balance_history?days=30',
+   '/panel/api/usage?hours=72'].forEach(function(u){api('GET',u).catch(function(){});});
 })();
 </script></body></html>`

@@ -151,7 +151,7 @@ func RegisterUnifiedRoutes(mux *http.ServeMux, reg *Registry) {
 		}
 		var winDays []string
 		for _, d := range days {
-			t, err := time.ParseInLocation("2006-01-02", d, time.Local)
+			t, err := time.ParseInLocation("2006-01-02", d, AppLoc())
 			if err != nil {
 				continue
 			}
@@ -406,7 +406,7 @@ func parseUsageTime(v string) time.Time {
 	if t, err := time.Parse(time.RFC3339, v); err == nil {
 		return t
 	}
-	if t, err := time.ParseInLocation("2006-01-02", v, time.Local); err == nil {
+	if t, err := time.ParseInLocation("2006-01-02", v, AppLoc()); err == nil {
 		return t
 	}
 	return time.Time{}

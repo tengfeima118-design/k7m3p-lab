@@ -141,6 +141,7 @@ type CheckinStatuser interface {
 func RunCheckinNow(ctx context.Context, reg *Registry) map[string]any {
 	out := map[string]any{}
 	day := dayKey(time.Now())
+	signOK := false // 本轮是否有账号真的签到成功（决定要不要立刻刷余额）
 	for _, a := range reg.All() {
 		ck := a.Checkin()
 		if ck == nil {
@@ -171,12 +172,30 @@ func RunCheckinNow(ctx context.Context, reg *Registry) map[string]any {
 		if res.Status == CheckinOK || res.Status == CheckinAlready || res.Status == CheckinNoTask {
 			markStamped(a.ID, day)
 		}
+		if res.Status == CheckinOK {
+			signOK = true
+		}
 		out[a.ID] = map[string]any{"status": res.Status, "message": res.Message}
 		Logf("info", a.ID, "签到："+res.Status+" "+res.Message)
 	}
 	ckMu.Lock()
 	ckLastRun = time.Now()
 	ckMu.Unlock()
+
+	// 签到之后立刻刷新一次余额并落快照。
+	//
+	// 为什么必须有：余额趋势的「今日获得」是相邻两次采样的差值。
+	// 签到到账那一刻如果正好赶上余额查询失败 / 定时采样还没到，
+	// 这次 +50 就永远不会出现在趋势里（实测 2026-12-23：trae 签到了，
+	// 但 04:47~11:00 余额刷新连续 0/4 失败，趋势里 trae 今日 +0）。
+	// 这里在签到当口主动刷一次，把到账值立刻写成基线。
+	if signOK {
+		go func() {
+			ctx2, cancel2 := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel2()
+			RefreshBalancesWithContext(ctx2, reg)
+		}()
+	}
 	return out
 }
 
@@ -285,7 +304,11 @@ func StartCheckinScheduler(reg *Registry) {
 			if cfg.Disabled {
 				continue
 			}
-			now := time.Now()
+			// 按统一时区（北京时间）判断小时。
+			// 旧写法用 now.Hour() = 进程 Local：Android 壳里 Local 是 UTC，
+			// 于是 checkin_hours=[9,21] 实际在北京 17:00 / 05:00 触发，
+			// 用户看到的“9 点巡检没跑”就是这个原因。
+			now := time.Now().In(AppLoc())
 			hit := false
 			for _, h := range cfg.Hours {
 				if now.Hour() == h {

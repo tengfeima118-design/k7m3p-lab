@@ -53,7 +53,7 @@ type usageDay struct {
 // ModelKey 按模型统计的 key。
 func ModelKey(agent, model string) string { return agent + "|" + model }
 
-func dayKey(t time.Time) string { return t.Local().Format("2006-01-02") }
+func dayKey(t time.Time) string { return t.In(AppLoc()).Format("2006-01-02") }
 
 var (
 	statsFilesMu sync.Mutex

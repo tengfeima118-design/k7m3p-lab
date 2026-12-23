@@ -28,14 +28,20 @@ type DailyFlow struct {
 
 // RefreshBalances 四家各查一次余额，落快照（面板定时调）。
 func RefreshBalances(reg *Registry) map[string]any {
+	return RefreshBalancesWithContext(context.Background(), reg)
+}
+
+// RefreshBalancesWithContext 同 RefreshBalances，但由调用方控制超时。
+// 签到成功后用它立刻把到账值写成新的采样基线（见 RunCheckinNow）。
+func RefreshBalancesWithContext(ctx context.Context, reg *Registry) map[string]any {
 	out := map[string]any{}
 	for _, a := range reg.All() {
 		q := a.Quota()
 		if q == nil {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		b, err := q.Balance(ctx)
+		sub, cancel := context.WithTimeout(ctx, 45*time.Second)
+		b, err := q.Balance(sub)
 		cancel()
 		if err != nil {
 			out[a.ID] = map[string]any{"ok": false, "error": err.Error()}
@@ -84,7 +90,7 @@ func DailyFlows(days int) []DailyFlow {
 	for k := range byAgent {
 		sort.Slice(byAgent[k], func(i, j int) bool { return byAgent[k][i].At.Before(byAgent[k][j].At) })
 	}
-	today := time.Now().Format("2006-01-02")
+	today := time.Now().In(AppLoc()).Format("2006-01-02")
 	var out []DailyFlow
 	for agent, list := range byAgent {
 		dayMap := map[string]*DailyFlow{}
@@ -93,7 +99,7 @@ func DailyFlows(days int) []DailyFlow {
 			if list[i-1].Agent != list[i].Agent {
 				continue
 			}
-			day := list[i].At.Local().Format("2006-01-02")
+			day := list[i].At.In(AppLoc()).Format("2006-01-02")
 			f := dayMap[day]
 			if f == nil {
 				f = &DailyFlow{Day: day, Agent: agent, Full: day != today}

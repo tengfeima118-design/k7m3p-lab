@@ -24,6 +24,11 @@ func main() {
 	cfgPath := flag.String("config", "./data/config.json", "配置路径（同时用作数据根）")
 	flag.Parse()
 
+	// 统一时区（默认 Asia/Shanghai，可用 TZ 覆盖）。
+	// 必须最先调：Android 壳里进程 Local 是 UTC，会让签到巡检按 UTC 小时触发
+	// （9/21 点实际跑到北京 17:00/05:00）、余额趋势/用量按 UTC 切日。
+	core.InitTimezone()
+
 	netfix.Init() // Android: DNS + 系统证书池修复
 	// 系统 DNS：Go 拿不到 ConnectivityManager，Java 壳会把当前网络 DNS 写到 data/dns.txt；
 	// Android 防火墙只放行 app → 当前网络 DNS 的 53，写死公网 DNS 会被拦（operation not permitted）。
