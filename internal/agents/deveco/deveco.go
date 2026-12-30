@@ -59,6 +59,10 @@ type Module struct {
 	login  *loginSession
 	fileMu sync.Mutex // 串行化 accounts.json 的读-改-写（apiHeaders/ensureToken/登录并发）
 
+	// lastUserID 侧路返回 refreshWith 拿到的华为账号 userId（不改函数签名）。
+	// 由调用方在 fileMu 下使用（addAccount / ensureToken 均在锁内）。
+	lastUserID string
+
 	// 模型目录缓存（实测 /codeGenie/modelConfig 单次 10s 级；面板每次进页都查会把
 	// 页面拖成 10s 白屏。与 trae 同口径：30 分钟有效，失败不缓存）。
 	mdlMu    sync.Mutex
@@ -78,6 +82,14 @@ func (m *Module) Name() string { return "DevEco Code" }
 type account struct {
 	ID           string `json:"id"`
 	Label        string `json:"label"`
+	// UserID 是华为账号的稳定标识（jwToken/check 的 userInfo.userId）。
+	//
+	// 为什么要存它：账号 ID 以前用 fingerprint(jwtToken)，而 jwtToken 每次重新
+	// 登录都会换 → 同一个华为账号登录 N 次就生成 N 条账号记录（实测 2026-12-30：
+	// 重新登录后变成 3 条，其中 2 条是新签发的 jwtToken、label 已是 true 已实名，
+	// 但 pick() 只取第一条旧记录 → 一直报“未实名”）。
+	// 有 UserID 后按 UserID 去重，同一账号只保留一条。
+	UserID       string `json:"user_id,omitempty"`
 	JWTToken     string `json:"jwt_token,omitempty"`
 	AccessToken  string `json:"access_token,omitempty"`
 	RefreshToken string `json:"refresh_token,omitempty"`
@@ -136,12 +148,23 @@ func (m *Module) pick() *account {
 	if err != nil {
 		return nil
 	}
+	var first *account
 	for _, a := range f.Accounts {
-		if a != nil && a.JWTToken != "" {
+		if a == nil || a.JWTToken == "" {
+			continue
+		}
+		if first == nil {
+			first = a
+		}
+		// 优先选已实名的账号。
+		// 实测 2026-12-30：重新登录后账号表里有一条旧未实名（real_name=false）
+		// 排在前面，pick 取第一条就一直报 RealNameRequired；
+		// 真正的已实名账号在后面却永远选不到。
+		if a.RealName != "" && a.RealName != "false" {
 			return a
 		}
 	}
-	return nil
+	return first
 }
 
 // ===== 登录 =====
@@ -236,29 +259,67 @@ func (m *Module) finish(acc *account, added bool, errMsg string) {
 func (m *Module) addAccount(jwtToken, access, refresh string, expAt time.Time, realName string) (*account, bool, error) {
 	m.fileMu.Lock()
 	defer m.fileMu.Unlock()
-	id := "dv" + fingerprint(jwtToken)
 	label := strings.TrimSpace(realName)
 	if label == "" {
 		label = "DevEco 账号"
 	}
+	// 稳定标识：优先用华为账号 userId（jwtToken 每次登录都换，不能用它当 ID）。
+	// userId 拿不到时退回 fingerprint(jwtToken)（旧行为）。
+	uid := strings.TrimSpace(m.lastUserID)
+	if uid == "" {
+		uid = fingerprint(jwtToken)
+	}
+	id := "dv" + uid
 	f, err := m.load()
 	if err != nil {
 		return nil, false, err
 	}
+	// 按 ID 去重（同一华为账号只保留一条）
 	for i, a := range f.Accounts {
-		if a != nil && a.ID == id {
+		if a != nil && (a.ID == id || (uid != "" && a.UserID == uid)) {
+			a.ID = id
+			a.UserID = uid
 			a.JWTToken, a.AccessToken, a.RefreshToken = jwtToken, access, refresh
 			a.AccessExpMs = expAt.UnixMilli()
 			a.RealName, a.Label = realName, label
 			a.SavedAt = time.Now().Format(time.RFC3339)
 			f.Accounts[i] = a
+			m.dedupAccounts(f, id, uid)
 			return a, false, m.save(f)
 		}
 	}
-	acc := &account{ID: id, Label: label, JWTToken: jwtToken, AccessToken: access, RefreshToken: refresh,
+	acc := &account{ID: id, Label: label, UserID: uid, JWTToken: jwtToken, AccessToken: access, RefreshToken: refresh,
 		AccessExpMs: expAt.UnixMilli(), RealName: realName, SavedAt: time.Now().Format(time.RFC3339)}
 	f.Accounts = append(f.Accounts, acc)
+	m.dedupAccounts(f, id, uid)
 	return acc, true, m.save(f)
+}
+
+// dedupAccounts 清掉同一账号的历史重复记录（同 ID 或同 UserID）。
+//
+// 背景：旧版用 fingerprint(jwtToken) 当 ID，重新登录一次就多一条，
+// 实测 2026-12-30 变成 3 条（其中两条已实名、一条旧未实名），
+// 而 pick() 只取第一条 → 一直报“未实名”。
+func (m *Module) dedupAccounts(f *poolFile, keepID, uid string) {
+	if f == nil {
+		return
+	}
+	out := make([]*account, 0, len(f.Accounts))
+	seen := false
+	for _, a := range f.Accounts {
+		if a == nil {
+			continue
+		}
+		same := a.ID == keepID || (uid != "" && a.UserID == uid)
+		if same {
+			if seen {
+				continue // 重复的丢掉
+			}
+			seen = true
+		}
+		out = append(out, a)
+	}
+	f.Accounts = out
 }
 
 // ===== 换票 =====
@@ -291,6 +352,8 @@ func (m *Module) ExchangeTempToken(ctx context.Context, tempToken string) (jwtTo
 }
 
 func (m *Module) refreshWith(ctx context.Context, jwtToken string, refresh bool) (access, refreshTok string, expAt time.Time, realName string, err error) {
+	// 注意：userId 通过 m.lastUserID 侧路返回（不改签名，避免改动全部调用方）。
+	m.lastUserID = ""
 	h := http.Header{}
 	h.Set("jwtToken", jwtToken)
 	if refresh {
@@ -314,6 +377,7 @@ func (m *Module) refreshWith(ctx context.Context, jwtToken string, refresh bool)
 			AccessToken  string `json:"accessToken"`
 			RefreshToken string `json:"refreshToken"`
 			RealName     any    `json:"realName"`
+			UserID       any    `json:"userId"`
 		} `json:"userInfo"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -322,7 +386,24 @@ func (m *Module) refreshWith(ctx context.Context, jwtToken string, refresh bool)
 	if out.UserInfo.AccessToken == "" {
 		return "", "", time.Time{}, "", fmt.Errorf("deveco: JWT 校验未返回 accessToken（status=%v）", out.Status)
 	}
-	return out.UserInfo.AccessToken, out.UserInfo.RefreshToken, time.Now().Add(28 * time.Minute), fmt.Sprintf("%v", out.UserInfo.RealName), nil
+	if id, ok := out.UserInfo.UserID.(string); ok && id != "" {
+		m.lastUserID = id
+	} else if id, ok := out.UserInfo.UserID.(float64); ok {
+		m.lastUserID = fmt.Sprintf("%.0f", id)
+	}
+	// realName 上游对未实名返回 false（布尔）→ 不能直接 fmt 成 "false" 当实名信息。
+	rn := ""
+	if v, ok := out.UserInfo.RealName.(bool); ok {
+		if v {
+			rn = "true"
+		}
+	} else if v, ok := out.UserInfo.RealName.(string); ok {
+		rn = strings.TrimSpace(v)
+		if rn == "false" {
+			rn = ""
+		}
+	}
+	return out.UserInfo.AccessToken, out.UserInfo.RefreshToken, time.Now().Add(28 * time.Minute), rn, nil
 }
 
 func (m *Module) ensureToken(ctx context.Context, acc *account) (string, error) {
@@ -341,7 +422,11 @@ func (m *Module) ensureToken(ctx context.Context, acc *account) (string, error) 
 		acc.RefreshToken = refresh
 	}
 	acc.AccessExpMs = expAt.UnixMilli()
-	if realName != "" {
+	// 不要把 realName="false" 当实名信息写进去：上游对未实名账号
+	// 返回 realName:false，fmt.Sprintf 后就是字符串 "false"。
+	// 写进去会让 label 变成 "false"（面板显示“false”）、
+	// 也会让 pick() 的“已实名优先”判断失效。
+	if realName != "" && realName != "false" {
 		acc.RealName = realName
 	}
 	_ = m.updateAccount(acc)

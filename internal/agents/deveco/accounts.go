@@ -2,6 +2,7 @@ package deveco
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"k7m3p/internal/core"
@@ -18,9 +19,15 @@ func (m *Module) Accounts(ctx context.Context) []core.AccountInfo {
 		if a == nil {
 			continue
 		}
-		label := a.Label
+		label := strings.TrimSpace(a.Label)
+		if label == "false" {
+			label = "" // 上游对未实名返 false，不能当账号名
+		}
 		if label == "" {
 			label = a.RealName
+			if label == "false" {
+				label = ""
+			}
 		}
 		if label == "" {
 			label = a.ID
